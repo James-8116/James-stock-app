@@ -6,6 +6,7 @@ import streamlit as st
 import streamlit.components.v1 as components
 import yfinance as yf
 import pandas as pd
+import plotly.graph_objects as go
 from datetime import datetime, timedelta, timezone
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
@@ -66,6 +67,76 @@ def calculate_atr(df, period=14):
     return tr.rolling(period).mean()
 
 
+def plot_stock_kline(df, title_label):
+    """繪製近 60 日台股紅漲綠跌 K 線圖、月/季均線與黃金分割支撐位"""
+    sub = df.tail(65).copy()
+    sub["MA20"] = df["Close"].rolling(20).mean().tail(65)
+    sub["MA60"] = df["Close"].rolling(60).mean().tail(65)
+
+    h60 = float(df["High"].iloc[-60:].max())
+    l60 = float(df["Low"].iloc[-60:].min())
+    swing = h60 - l60
+    fib500 = h60 - swing * 0.500
+    fib618 = h60 - swing * 0.618
+    fib786 = h60 - swing * 0.786
+
+    dates_str = [d.strftime("%Y-%m-%d") for d in sub.index]
+
+    fig = go.Figure()
+
+    # 台股習慣：紅漲綠跌
+    fig.add_trace(go.Candlestick(
+        x=dates_str,
+        open=sub["Open"],
+        high=sub["High"],
+        low=sub["Low"],
+        close=sub["Close"],
+        name="日K線",
+        increasing_line_color="#ef5350",
+        increasing_fillcolor="#ef5350",
+        decreasing_line_color="#26a69a",
+        decreasing_fillcolor="#26a69a",
+    ))
+
+    fig.add_trace(go.Scatter(
+        x=dates_str, y=sub["MA20"], mode="lines", name="月線 (20MA)",
+        line=dict(color="#ffa726", width=1.6)
+    ))
+
+    fig.add_trace(go.Scatter(
+        x=dates_str, y=sub["MA60"], mode="lines", name="季線 (60MA)",
+        line=dict(color="#42a5f5", width=2.0)
+    ))
+
+    # 黃金分割水平輔助線
+    fib_levels = [
+        (fib500, f"Fib 0.500 ({fib500:.1f})", "#ab47bc"),
+        (fib618, f"Fib 0.618 ({fib618:.1f})", "#ec407a"),
+        (fib786, f"防守 0.786 ({fib786:.1f})", "#78909c"),
+    ]
+    for val, label, color in fib_levels:
+        fig.add_hline(
+            y=val,
+            line_dash="dash",
+            line_color=color,
+            line_width=1.2,
+            annotation_text=label,
+            annotation_position="top left",
+            annotation_font_color=color,
+        )
+
+    fig.update_layout(
+        title=f"📈 {title_label} — 近 60 日 K 線與黃金分割支撐位階",
+        xaxis_rangeslider_visible=False,
+        height=460,
+        margin=dict(l=20, r=20, t=50, b=20),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+        xaxis=dict(type="category", nticks=10),
+        yaxis=dict(title="股價 (元)"),
+    )
+    st.plotly_chart(fig, use_container_width=True)
+
+
 @st.cache_data(ttl=55)
 def get_twii_status(lookback_days=60):
     try:
@@ -94,7 +165,6 @@ def get_twii_status(lookback_days=60):
 def _fetch_official_tw_stocks(tech_only=True):
     stock_map = {}
     headers = {"User-Agent": "Mozilla/5.0"}
-    # 1. 上市公司 (TWSE OpenAPI)
     try:
         r_twse = requests.get("https://openapi.twse.com.tw/v1/opendata/t187ap03_L", headers=headers, timeout=15, verify=False)
         if r_twse.status_code == 200:
@@ -108,7 +178,6 @@ def _fetch_official_tw_stocks(tech_only=True):
     except Exception:
         pass
 
-    # 2. 上櫃公司 (TPEx OpenAPI)
     try:
         r_tpex = requests.get("https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O", headers=headers, timeout=15, verify=False)
         if r_tpex.status_code == 200:
@@ -158,12 +227,10 @@ def _fetch_finmind_tw_stocks(token, tech_only=True):
 
 
 def get_tw_stock_list(token, tech_only=True):
-    # 第一層：優先使用證交所/櫃買中心官方 OpenAPI（零額度消耗、不卡 IP）
     try:
         return _fetch_official_tw_stocks(tech_only=tech_only), "官方證交所/櫃買 OpenAPI"
     except Exception:
         pass
-    # 第二層：備援使用 FinMind
     try:
         return _fetch_finmind_tw_stocks(token, tech_only=tech_only), "FinMind 備援接口"
     except Exception as e:
@@ -323,7 +390,7 @@ with tab1:
                 init_stop = max(curr_l * 0.99, curr_c - 1.8 * curr_atr, curr_c * 0.945)
                 trail_ref = max(ma20, curr_c - 2.2 * curr_atr)
                 breakouts.append({
-                    "代號": info["id"], "名稱": f"{info['name']} 🚀突破",
+                    "ticker": t, "代號": info["id"], "名稱": f"{info['name']} 🚀突破",
                     "現價": f"{curr_c:.1f} ({pct_chg:+.1f}%)",
                     "建議買點": f"{curr_c*0.995:.1f}~{curr_c*1.01:.1f}",
                     "賣點目標": f"{trail_ref:.1f} / {curr_c*1.09:.1f}",
@@ -341,7 +408,7 @@ with tab1:
                     is_conf = abs(hit_fib - ma60) / ma60 <= 0.025
                     dual_stop = max(fib786, curr_c * 0.945)
                     rebounds.append({
-                        "代號": info["id"], "名稱": f"{info['name']} {'🔥共振' if is_conf else '📐低接'}",
+                        "ticker": t, "代號": info["id"], "名稱": f"{info['name']} {'🔥共振' if is_conf else '📐低接'}",
                         "現價": f"{curr_c:.1f} ({pct_chg:+.1f}%)",
                         "建議買點": f"{hit_fib*0.99:.1f}~{hit_fib*1.005:.1f}",
                         "賣點目標": f"{ma20:.1f} / {h60:.1f}",
@@ -366,27 +433,42 @@ with tab1:
             breakouts = [x for x in breakouts if x["_net"] > 0]
             rebounds = [x for x in rebounds if x["_net"] > 0]
 
+        top_b = breakouts[:top_each]
+        top_r = rebounds[:top_each]
+
         col_left, col_right = st.columns(2)
         with col_left:
             st.subheader(f"🚀 V6 強勢突破 TOP {top_each}")
-            if breakouts:
-                df_b = pd.DataFrame(breakouts[:top_each])[["代號", "名稱", "5日法人", "現價", "建議買點", "賣點目標", "雙重防守"]]
-                st.table(df_b.set_index("代號"))
+            if top_b:
+                df_b = pd.DataFrame(top_b)[["代號", "名稱", "5日法人", "現價", "建議買點", "賣點目標", "雙重防守"]]
+                st.dataframe(df_b, use_container_width=True, hide_index=True)
             else:
                 st.info("今日無符合 V6 嚴格突破條件之標的。")
 
         with col_right:
             st.subheader(f"📉 黃金分割＋季線共振低接 TOP {top_each}")
-            if rebounds:
-                df_r = pd.DataFrame(rebounds[:top_each])[["代號", "名稱", "5日法人", "現價", "建議買點", "賣點目標", "雙重防守"]]
-                st.table(df_r.set_index("代號"))
+            if top_r:
+                df_r = pd.DataFrame(top_r)[["代號", "名稱", "5日法人", "現價", "建議買點", "賣點目標", "雙重防守"]]
+                st.dataframe(df_r, use_container_width=True, hide_index=True)
             else:
                 st.info("今日無符合黃金分割止跌共振之標的。")
+
+        # 個股 K 線圖預覽區
+        candidates = top_b + top_r
+        if candidates:
+            st.divider()
+            st.subheader("🕯️ 篩選標的 K 線與黃金分割位階預覽")
+            option_map = {f"{item['代號']} {item['名稱']} — 現價 {item['現價']}": item["ticker"] for item in candidates}
+            selected_label = st.selectbox("選擇要檢視技術線圖的標的：", list(option_map.keys()))
+            selected_ticker = option_map[selected_label]
+            if selected_ticker in market_data:
+                plot_stock_kline(market_data[selected_ticker], selected_label)
 
 with tab2:
     st.subheader("📋 自選股階梯支撐與雙重防守速查")
     edited_df = st.data_editor(pd.DataFrame(DEFAULT_HOLDINGS), num_rows="dynamic", use_container_width=True, hide_index=True)
     rows_out = []
+    valid_histories = {}
     for _, r in edited_df.iterrows():
         code = str(r.get("代號", "")).strip()
         cost = float(r.get("買進成本") or 0.0)
@@ -395,6 +477,7 @@ with tab2:
         df = fetch_single_stock_history(code)
         if df.empty or len(df) < 60:
             continue
+        valid_histories[code] = df
         curr_c = float(df["Close"].iloc[-1])
         ma20 = float(df["Close"].rolling(20).mean().iloc[-1])
         ma60 = float(df["Close"].rolling(60).mean().iloc[-1])
@@ -407,4 +490,8 @@ with tab2:
             "Fib 0.500": f"{h60 - swing*0.5:.1f}", "Fib 0.618": f"{h60 - swing*0.618:.1f}", "防守 0.786": f"{h60 - swing*0.786:.1f}"
         })
     if rows_out:
-        st.table(pd.DataFrame(rows_out).set_index("代號"))
+        st.dataframe(pd.DataFrame(rows_out), use_container_width=True, hide_index=True)
+        st.divider()
+        sel_hold = st.selectbox("檢視自選股 K 線與黃金分割圖：", list(valid_histories.keys()), key="hold_kline_sel")
+        if sel_hold:
+            plot_stock_kline(valid_histories[sel_hold], f"{sel_hold} 自選股監控")
