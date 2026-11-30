@@ -294,7 +294,7 @@ def render_candlestick_chart(df, title_label):
     buy_x, buy_y, buy_txt = [], [], []
     sell_x, sell_y, sell_txt = [], [], []
     start_offset = len(df) - len(sub)
-    min_gap = max(3, lookback // 12)
+        min_gap = max(3, lookback // 12)
     for idx_in_sub in range(len(sub)):
         abs_idx = start_offset + idx_in_sub
         if abs_idx < 60:
@@ -303,7 +303,7 @@ def render_candlestick_chart(df, title_label):
         b_tags, _ = detect_instant_patterns(slice_df, strict_chart_filter=True)
         s_tags = detect_sell_signals(slice_df)
 
-       if b_tags and (idx_in_sub == len(sub) - 1 or not buy_x or idx_in_sub - dates_str.index(buy_x[-1]) >= min_gap):
+        if b_tags and (idx_in_sub == len(sub) - 1 or not buy_x or idx_in_sub - dates_str.index(buy_x[-1]) >= min_gap):
             buy_x.append(dates_str[idx_in_sub])
             buy_y.append(float(sub["Low"].iloc[idx_in_sub]) * 0.985)
             buy_txt.append(" ".join(b_tags))
@@ -312,7 +312,6 @@ def render_candlestick_chart(df, title_label):
             sell_x.append(dates_str[idx_in_sub])
             sell_y.append(float(sub["High"].iloc[idx_in_sub]) * 1.015)
             sell_txt.append(" ".join(s_tags))
-
     if buy_x:
         fig.add_trace(
             go.Scatter(
