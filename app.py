@@ -13,43 +13,21 @@ st.set_page_config(page_title="台股 AI 全天候三引擎波段監控看板", 
 st.markdown(
     """
     <style>
-    .block-container {
-        padding-top: 1.5rem;
-        padding-bottom: 2.5rem;
-        max-width: 1280px;
-    }
+    .block-container { padding-top: 1.5rem; padding-bottom: 2.5rem; max-width: 1280px; }
     div[data-testid="stMetric"] {
-        background-color: #FFFFFF;
-        border: 1px solid #E2E8F0;
-        padding: 14px 18px;
-        border-radius: 10px;
-        box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
+        background-color: #FFFFFF; border: 1px solid #E2E8F0;
+        padding: 14px 18px; border-radius: 10px; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
     }
     .engine-card {
-        background-color: #F8FAFC;
-        border-left: 5px solid #2563EB;
-        border-top: 1px solid #E2E8F0;
-        border-right: 1px solid #E2E8F0;
-        border-bottom: 1px solid #E2E8F0;
-        padding: 14px 18px;
-        border-radius: 8px;
-        margin-bottom: 12px;
-        margin-top: 8px;
+        background-color: #F8FAFC; border-left: 5px solid #2563EB;
+        border-top: 1px solid #E2E8F0; border-right: 1px solid #E2E8F0; border-bottom: 1px solid #E2E8F0;
+        padding: 14px 18px; border-radius: 8px; margin-bottom: 12px; margin-top: 8px;
     }
     .engine-card-amber { border-left-color: #D97706; }
     .engine-card-green { border-left-color: #16A34A; }
     .engine-card-blue  { border-left-color: #2563EB; }
-    .engine-title {
-        font-size: 1.15rem;
-        font-weight: 700;
-        color: #0F172A;
-        margin-bottom: 4px;
-    }
-    .engine-desc {
-        font-size: 0.88rem;
-        color: #475569;
-        margin: 0;
-    }
+    .engine-title { font-size: 1.15rem; font-weight: 700; color: #0F172A; margin-bottom: 4px; }
+    .engine-desc { font-size: 0.88rem; color: #475569; margin: 0; }
     </style>
     """,
     unsafe_allow_html=True,
@@ -123,6 +101,7 @@ def detect_instant_patterns(df, strict_chart_filter=False):
 
     o_prev = float(df["Open"].iloc[-2])
     c_prev = float(df["Close"].iloc[-2])
+    l_prev = float(df["Low"].iloc[-2])
     l_prev5 = float(df["Low"].iloc[-6:-1].min())
 
     body = abs(c - o)
@@ -132,19 +111,14 @@ def detect_instant_patterns(df, strict_chart_filter=False):
 
     close_s = df["Close"]
     ma240_val = float(close_s.rolling(240).mean().iloc[-1]) if len(df) >= 240 else None
-    low_3d = float(df["Low"].iloc[-3:].min())
-    reclaim_ma240 = (
-        (ma240_val is not None and not pd.isna(ma240_val))
-        and (low_3d < ma240_val)
-        and (c > ma240_val * 1.005)
-        and (c > o)
-    )
+    has_ma240 = ma240_val is not None and not pd.isna(ma240_val)
+
+    below_ma240_stabilize = has_ma240 and (l < ma240_val * 0.985) and (c > o) and (l >= l_prev * 0.995)
+    reclaim_ma240 = has_ma240 and (float(df["Low"].iloc[-3:].min()) < ma240_val) and (c > ma240_val * 1.005) and (c > o)
 
     if strict_chart_filter and len(df) >= 60:
         ma20 = float(close_s.rolling(20).mean().iloc[-1])
         ma60 = float(close_s.rolling(60).mean().iloc[-1])
-        ma120 = float(close_s.rolling(120).mean().iloc[-1]) if len(df) >= 120 else ma60
-        ma240 = ma240_val if (ma240_val is not None and not pd.isna(ma240_val)) else ma120
         rsi_val = float(calculate_rsi(close_s, 14).iloc[-1])
         ma20_bias = (c - ma20) / ma20 if ma20 > 0 else 0.0
         ma60_bias = (c - ma60) / ma60 if ma60 > 0 else 0.0
@@ -156,11 +130,7 @@ def detect_instant_patterns(df, strict_chart_filter=False):
 
         if c < ma60:
             is_deep_oversold = (rsi_val <= 34.0) or (ma20_bias <= -0.085)
-            near_deep_support = (
-                abs(l - ma240) / ma240 <= 0.045
-                or abs(l - fib786) / fib786 <= 0.035
-                or reclaim_ma240
-            )
+            near_deep_support = below_ma240_stabilize or reclaim_ma240 or (abs(l - fib786) / fib786 <= 0.025)
             if not (is_deep_oversold and near_deep_support):
                 return [], 0
         else:
@@ -205,6 +175,10 @@ def detect_instant_patterns(df, strict_chart_filter=False):
         tags.append("長紅反攻")
         bonus += 30
 
+    if not tags and below_ma240_stabilize:
+        tags.append("底部止跌")
+        bonus += 30
+
     sub12 = df.iloc[-13:-1]
     if len(sub12) >= 10:
         first_half_low = float(sub12["Low"].iloc[:6].min())
@@ -223,7 +197,6 @@ def detect_sell_signals(df):
         return []
     o = float(df["Open"].iloc[-1])
     h = float(df["High"].iloc[-1])
-    l = float(df["Low"].iloc[-1])
     c = float(df["Close"].iloc[-1])
 
     o_prev = float(df["Open"].iloc[-2])
@@ -298,14 +271,8 @@ def render_candlestick_chart(df, title_label):
     fig = go.Figure()
     fig.add_trace(
         go.Candlestick(
-            x=dates_str,
-            open=sub["Open"],
-            high=sub["High"],
-            low=sub["Low"],
-            close=sub["Close"],
-            name="日K線",
-            increasing_line_color="#EF4444",
-            decreasing_line_color="#22C55E",
+            x=dates_str, open=sub["Open"], high=sub["High"], low=sub["Low"], close=sub["Close"],
+            name="日K線", increasing_line_color="#EF4444", decreasing_line_color="#22C55E",
         )
     )
     fig.add_trace(go.Scatter(x=dates_str, y=ma20, mode="lines", name="月線 (20MA)", line=dict(color="#F59E0B", width=1.6)))
@@ -330,22 +297,18 @@ def render_candlestick_chart(df, title_label):
         if b_tags and (idx_in_sub == len(sub) - 1 or not buy_x or idx_in_sub - dates_str.index(buy_x[-1]) >= 5):
             buy_x.append(dates_str[idx_in_sub])
             buy_y.append(float(sub["Low"].iloc[idx_in_sub]) * 0.985)
-            buy_txt.append(b_tags)
+            buy_txt.append(" ".join(b_tags))
 
         if s_tags and (idx_in_sub == len(sub) - 1 or not sell_x or idx_in_sub - dates_str.index(sell_x[-1]) >= 5):
             sell_x.append(dates_str[idx_in_sub])
             sell_y.append(float(sub["High"].iloc[idx_in_sub]) * 1.015)
-            sell_txt.append(s_tags)
+            sell_txt.append(" ".join(s_tags))
 
     if buy_x:
         fig.add_trace(
             go.Scatter(
-                x=buy_x,
-                y=buy_y,
-                mode="markers+text",
-                name="買點/止跌訊號",
-                text=buy_txt,
-                textposition="bottom center",
+                x=buy_x, y=buy_y, mode="markers+text", name="買點/止跌訊號",
+                text=buy_txt, textposition="bottom center",
                 textfont=dict(color="#DC2626", size=11),
                 marker=dict(symbol="triangle-up", size=12, color="#EF4444"),
             )
@@ -354,12 +317,8 @@ def render_candlestick_chart(df, title_label):
     if sell_x:
         fig.add_trace(
             go.Scatter(
-                x=sell_x,
-                y=sell_y,
-                mode="markers+text",
-                name="賣點/轉弱訊號",
-                text=sell_txt,
-                textposition="top center",
+                x=sell_x, y=sell_y, mode="markers+text", name="賣點/轉弱訊號",
+                text=sell_txt, textposition="top center",
                 textfont=dict(color="#15803D", size=11),
                 marker=dict(symbol="triangle-down", size=12, color="#16A34A"),
             )
@@ -374,12 +333,10 @@ def render_candlestick_chart(df, title_label):
 
     st.markdown(f"**📈 {title_label} — 近 60 日 K 線與五線譜 / 買賣轉折訊號**")
     fig.update_layout(
-        xaxis_rangeslider_visible=False,
-        height=490,
+        xaxis_rangeslider_visible=False, height=490,
         margin=dict(l=20, r=20, t=40, b=35),
         legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
-        xaxis=dict(type="category", nticks=10),
-        yaxis=dict(title="股價 (元)"),
+        xaxis=dict(type="category", nticks=10), yaxis=dict(title="股價 (元)"),
     )
     st.plotly_chart(fig, use_container_width=True)
 @st.cache_data(ttl=55)
@@ -532,33 +489,20 @@ def run_left_side_backtest(mode, rsi_thresh, bias_thresh, tp_pct, sl_pct, max_ho
     trades = []
 
     for ticker, df in stock_dfs.items():
-        close = df["Close"]
-        high = df["High"]
-        low = df["Low"]
-        open_p = df["Open"]
-        vol = df["Volume"]
-
+        close, high, low, open_p, vol = df["Close"], df["High"], df["Low"], df["Open"], df["Volume"]
         ma20 = close.rolling(20).mean()
         ma120 = close.rolling(120).mean()
         ma240 = close.rolling(240).mean()
         rsi = calculate_rsi(close, 14)
         vol_ma5 = vol.rolling(5).mean()
-        h60 = high.rolling(60).max()
-        l60 = low.rolling(60).min()
+        h60, l60 = high.rolling(60).max(), low.rolling(60).min()
 
-        i = 245
-        n = len(df)
+        i, n = 245, len(df)
         while i < n - 1:
-            curr_c = float(close.iloc[i])
-            curr_l = float(low.iloc[i])
-            curr_o = float(open_p.iloc[i])
+            curr_c, curr_l, curr_o = float(close.iloc[i]), float(low.iloc[i]), float(open_p.iloc[i])
             prev_l = float(low.iloc[i - 1])
-            m20 = float(ma20.iloc[i])
-            m120 = float(ma120.iloc[i])
-            m240 = float(ma240.iloc[i])
-            r_val = float(rsi.iloc[i])
-            v_val = float(vol.iloc[i])
-            v_ma5 = float(vol_ma5.iloc[i])
+            m20, m120, m240 = float(ma20.iloc[i]), float(ma120.iloc[i]), float(ma240.iloc[i])
+            r_val, v_val, v_ma5 = float(rsi.iloc[i]), float(vol.iloc[i]), float(vol_ma5.iloc[i])
             swing = float(h60.iloc[i] - l60.iloc[i])
 
             if pd.isna(m240) or pd.isna(r_val) or m20 <= 0 or swing <= 0:
@@ -567,7 +511,6 @@ def run_left_side_backtest(mode, rsi_thresh, bias_thresh, tp_pct, sl_pct, max_ho
 
             fib786 = float(h60.iloc[i]) - swing * 0.786
             ma20_bias = (curr_c - m20) / m20 * 100
-
             near_ma240 = abs(curr_c - m240) / m240 <= 0.035 or abs(curr_l - m240) / m240 <= 0.035
             near_ma120 = abs(curr_c - m120) / m120 <= 0.035 or abs(curr_l - m120) / m120 <= 0.035
             near_fib786 = abs(curr_c - fib786) / fib786 <= 0.030 or abs(curr_l - fib786) / fib786 <= 0.030
@@ -576,7 +519,7 @@ def run_left_side_backtest(mode, rsi_thresh, bias_thresh, tp_pct, sl_pct, max_ho
             is_stabilizing = (curr_c >= prev_l) or (curr_c > curr_o) or ((min(curr_c, curr_o) - curr_l) > abs(curr_c - curr_o) * 0.8)
 
             pat_tags, _ = detect_instant_patterns(df.iloc[max(0, i - 15):i + 1])
-            has_reversal_pat = any(k in "".join(pat_tags) for k in ("破底翻", "鎚子", "吞噬", "晨星", "長紅反攻"))
+            has_reversal_pat = any(k in "".join(pat_tags) for k in ("破底翻", "鎚子", "吞噬", "晨星", "長紅反攻", "底部止跌"))
 
             if "保守版" in mode:
                 vol_shrink = v_val < v_ma5 * 0.85 if v_ma5 > 0 else True
@@ -596,18 +539,12 @@ def run_left_side_backtest(mode, rsi_thresh, bias_thresh, tp_pct, sl_pct, max_ho
                     if not pd.isna(t_m60):
                         is_bull_mkt = t_c >= t_m60
 
-                exit_price = None
-                exit_reason = "時間到期"
-                hold_days = 1
-
+                exit_price, exit_reason, hold_days = None, "時間到期", 1
                 for j in range(1, max_hold_days + 1):
                     if i + j >= n:
                         break
                     hold_days = j
-                    day_h = float(high.iloc[i + j])
-                    day_l = float(low.iloc[i + j])
-                    day_m20 = float(ma20.iloc[i + j])
-
+                    day_h, day_l, day_m20 = float(high.iloc[i + j]), float(low.iloc[i + j]), float(ma20.iloc[i + j])
                     stop_price = entry_price * (1 - sl_pct / 100.0)
                     tp_price = entry_price * (1 + tp_pct / 100.0)
 
@@ -873,7 +810,7 @@ with tab1:
         if is_bear_market:
             render_engine_section(
                 f"🧲 引擎 C：左側超跌急跌低接 TOP {top_each}（空頭優先置頂）",
-                "觸及半年線 / 年線 / Fib 0.786 深幅支撐，符合黃金參數（RSI ≤ 30 或月線負乖離 ≤ -10%），出現「破底翻 / 吞噬 / 晨星 / 長紅反攻」自動置頂排序。",
+                "觸及半年線 / 年線 / Fib 0.786 深幅支撐，符合黃金參數（RSI ≤ 30 或月線負乖離 ≤ -10%），出現即時反轉型態自動置頂排序。",
                 left_buys,
                 "engine-card-amber",
             )
@@ -925,7 +862,7 @@ with tab2:
         "策略參數模式",
         [
             "黃金定案版 (RSI≤30 / 負乖離10% / 停損4.5%)",
-            "黃金版＋即時反轉型態 (破底翻/吞噬/晨星/長紅反攻)",
+            "黃金版＋即時反轉型態 (破底翻/吞噬/晨星/長紅反攻/底部止跌)",
             "保守版 (僅限年線 240MA ＋ 量縮止穩)"
         ],
     )
@@ -1018,7 +955,7 @@ with tab3:
         sell_target_str = f"{min(resist_targets):.1f} / {h60:.1f}" if resist_targets else f"{h60:.1f} (波段前高)"
 
         if sell_tags:
-            status_tag = f"🚨觸發賣訊({sell_tags[0]})"
+            status_tag = f"🚨觸發賣訊({'/'.join(sell_tags)})"
         elif curr_c < fib786:
             status_tag = "⚠️跌破0.786"
         elif curr_c < ma60:
