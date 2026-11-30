@@ -255,18 +255,27 @@ def detect_sell_signals(df):
 
 
 def render_candlestick_chart(df, title_label):
-    sub = df.iloc[-60:].copy()
+    days = st.radio(
+        "📅 切換 K 線顯示天數：",
+        options=(30, 60, 120, 180),
+        index=1,
+        horizontal=True,
+        format_func=lambda x: f"近 {x} 日",
+        key=f"chart_days_{title_label}",
+    )
+    lookback = min(days, len(df))
+    sub = df.iloc[-lookback:].copy()
     dates_str = [d.strftime("%m/%d") for d in sub.index]
-    ma20 = df["Close"].rolling(20).mean().iloc[-60:]
-    ma60 = df["Close"].rolling(60).mean().iloc[-60:]
-    ma120 = df["Close"].rolling(120).mean().iloc[-60:] if len(df) >= 120 else None
-    ma240 = df["Close"].rolling(240).mean().iloc[-60:] if len(df) >= 240 else None
+    ma20 = df["Close"].rolling(20).mean().iloc[-lookback:]
+    ma60 = df["Close"].rolling(60).mean().iloc[-lookback:]
+    ma120 = df["Close"].rolling(120).mean().iloc[-lookback:] if len(df) >= 120 else None
+    ma240 = df["Close"].rolling(240).mean().iloc[-lookback:] if len(df) >= 240 else None
 
-    h60, l60 = float(sub["High"].max()), float(sub["Low"].min())
-    swing = h60 - l60
-    fib500 = h60 - swing * 0.500
-    fib618 = h60 - swing * 0.618
-    fib786 = h60 - swing * 0.786
+    h_win, l_win = float(sub["High"].max()), float(sub["Low"].min())
+    swing = h_win - l_win
+    fib500 = h_win - swing * 0.500
+    fib618 = h_win - swing * 0.618
+    fib786 = h_win - swing * 0.786
 
     fig = go.Figure()
     fig.add_trace(
@@ -331,12 +340,12 @@ def render_candlestick_chart(df, title_label):
     ]:
         fig.add_hline(y=lvl, line_dash="dash", line_color=color, line_width=1, annotation_text=label, annotation_position="top left")
 
-    st.markdown(f"**📈 {title_label} — 近 60 日 K 線與五線譜 / 買賣轉折訊號**")
+    st.markdown(f"**📈 {title_label} — 近 {lookback} 日 K 線與五線譜 / 買賣轉折訊號**")
     fig.update_layout(
         xaxis_rangeslider_visible=False, height=490,
         margin=dict(l=20, r=20, t=40, b=35),
         legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
-        xaxis=dict(type="category", nticks=10), yaxis=dict(title="股價 (元)"),
+        xaxis=dict(type="category", nticks=12), yaxis=dict(title="股價 (元)"),
     )
     st.plotly_chart(fig, use_container_width=True)
 @st.cache_data(ttl=55)
