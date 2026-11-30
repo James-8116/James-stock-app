@@ -146,12 +146,13 @@ def detect_instant_patterns(df, strict_chart_filter=False):
         fib786 = h60 - swing * 0.786
 
         if c < ma60:
-            is_oversold = (rsi_val <= 38.0) or (ma20_bias <= -0.065)
             l20 = float(df["Low"].iloc[-20:].min())
+            recent_5d_low = float(df["Low"].iloc[-5:].min())
+            is_oversold = (rsi_val <= 42.0) or (ma20_bias <= -0.055)
             near_deep_support = (
-                abs(l - ma240) / ma240 <= 0.045
-                or abs(l - fib786) / fib786 <= 0.040
-                or l <= l20 * 1.015
+                abs(recent_5d_low - ma240) / ma240 <= 0.055
+                or abs(recent_5d_low - fib786) / fib786 <= 0.050
+                or recent_5d_low <= l20 * 1.015
             )
             if not (is_oversold and near_deep_support):
                 return [], 0
@@ -227,7 +228,7 @@ def detect_sell_signals(df):
     ma20_prev = float(df["Close"].rolling(20).mean().iloc[-2])
     rsi_sell = float(calculate_rsi(df["Close"], 14).iloc[-1])
     h20 = float(df["High"].iloc[-20:].max())
-    near_20d_high = (h >= h20 * 0.985) and (rsi_sell >= 66.0)
+    near_20d_high = (h >= h20 * 0.990) and (rsi_sell >= 62.0)
 
     body = abs(c - o)
     upper_shadow = h - max(c, o)
@@ -321,12 +322,12 @@ def render_candlestick_chart(df, title_label):
         if b_tags and (idx_in_sub == len(sub) - 1 or not buy_x or idx_in_sub - dates_str.index(buy_x[-1]) >= 5):
             buy_x.append(dates_str[idx_in_sub])
             buy_y.append(float(sub["Low"].iloc[idx_in_sub]) * 0.985)
-            buy_txt.append(b_tags[0])
+            buy_txt.append(b_tags)
 
         if s_tags and (idx_in_sub == len(sub) - 1 or not sell_x or idx_in_sub - dates_str.index(sell_x[-1]) >= 5):
             sell_x.append(dates_str[idx_in_sub])
             sell_y.append(float(sub["High"].iloc[idx_in_sub]) * 1.015)
-            sell_txt.append(s_tags[0])
+            sell_txt.append(s_tags)
 
     if buy_x:
         fig.add_trace(
