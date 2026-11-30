@@ -10,7 +10,6 @@ from datetime import datetime, timedelta, timezone
 
 st.set_page_config(page_title="台股 AI 三引擎全天候波段監控看板", page_icon="📊", layout="wide")
 
-# 自訂 CSS：卡片化儀表板與全寬度區塊排版優化
 st.markdown(
     """
     <style>
@@ -91,7 +90,6 @@ TECH_INDUSTRIES = {
     "半導體業", "電腦及週邊設備業", "電子零組件業", "光電業",
     "通信網路業", "電子通路業", "資訊服務業", "其他電子業"
 }
-
 TECH_CODES_TWSE = {"24", "25", "26", "27", "28", "29", "30", "31"}
 
 DEFAULT_HOLDINGS = [
@@ -123,6 +121,54 @@ def calculate_atr(df, period=14):
     return tr.rolling(period).mean()
 
 
+def detect_instant_patterns(df):
+    """即時反轉與突破 K 線幾何型態偵測（當天收盤確認，不落後）"""
+    if len(df) < 15:
+        return [], 0
+    o = float(df["Open"].iloc[-1])
+    h = float(df["High"].iloc[-1])
+    l = float(df["Low"].iloc[-1])
+    c = float(df["Close"].iloc[-1])
+
+    o_prev = float(df["Open"].iloc[-2])
+    c_prev = float(df["Close"].iloc[-2])
+    l_prev5 = float(df["Low"].iloc[-6:-1].min())
+
+    body = abs(c - o)
+    lower_shadow = min(c, o) - l
+    upper_shadow = h - max(c, o)
+
+    tags = []
+    bonus = 0
+
+    is_hammer = (lower_shadow >= max(body, c * 0.003) * 1.5) and (upper_shadow <= lower_shadow * 0.4)
+    is_spring = (l < l_prev5) and (c > l_prev5) and (c >= o or is_hammer)
+    if is_spring:
+        tags.append("🔨破底翻")
+        bonus += 35
+    elif is_hammer:
+        tags.append("🔨鎚子止跌")
+        bonus += 25
+
+    if (c_prev < o_prev) and (c > o) and (o <= c_prev * 1.003) and (c >= o_prev):
+        tags.append("🔥多頭吞噬")
+        bonus += 35
+
+    sub12 = df.iloc[-13:-1]
+    if len(sub12) >= 10:
+        first_half_low = float(sub12["Low"].iloc[:6].min())
+        second_half_low = float(sub12["Low"].iloc[6:].min())
+        high_max = float(sub12["High"].max())
+        high_min_peak = float(sub12["High"].rolling(4).max().dropna().min())
+        flat_top = (high_max - high_min_peak) / high_max <= 0.025 if high_max > 0 else False
+        rising_lows = second_half_low > first_half_low * 1.012
+        if flat_top and rising_lows and c >= high_max * 0.995:
+            tags.append("📐上升三角")
+            bonus += 30
+
+    return tags, bonus
+
+
 def render_kline_chart(df, title_label):
     sub = df.tail(60).copy()
     sub["DateStr"] = sub.index.strftime("%Y-%m-%d")
@@ -136,6 +182,8 @@ def render_kline_chart(df, title_label):
     fib500 = h60 - swing * 0.500
     fib618 = h60 - swing * 0.618
     fib786 = h60 - swing * 0.786
+
+    tags, _ = detect_instant_patterns(df)
 
     fig = go.Figure()
     fig.add_trace(
@@ -158,6 +206,22 @@ def render_kline_chart(df, title_label):
         fig.add_trace(go.Scatter(x=sub["DateStr"], y=ma120, mode="lines", line=dict(color="#a855f7", width=1.5, dash="dot"), name="半年線 (120MA)"))
     if not ma240.isna().all():
         fig.add_trace(go.Scatter(x=sub["DateStr"], y=ma240, mode="lines", line=dict(color="#64748b", width=1.5, dash="dashdot"), name="年線 (240MA)"))
+
+    if tags:
+        last_date = sub["DateStr"].iloc[-1]
+        last_low = float(sub["Low"].iloc[-1])
+        fig.add_trace(
+            go.Scatter(
+                x=[last_date],
+                y=[last_low * 0.985],
+                mode="markers+text",
+                marker=dict(symbol="triangle-up", size=14, color="#d97706"),
+                text=[" ".join(tags)],
+                textposition="bottom center",
+                textfont=dict(color="#b45309", size=12, family="Arial Black"),
+                name="即時型態訊號",
+            )
+        )
 
     for val, label, color in [
         (fib500, f"Fib 0.500 ({fib500:.1f})", "#8b5cf6"),
@@ -207,7 +271,6 @@ def get_twii_status(lookback_days=60):
 def _fetch_official_openapi_list(tech_only=True):
     stock_map = {}
     headers = {"User-Agent": "Mozilla/5.0"}
-    # 1. 上市 TWSE OpenAPI
     try:
         r_twse = requests.get("https://openapi.twse.com.tw/v1/opendata/t187ap03_L", headers=headers, timeout=12)
         if r_twse.status_code == 200:
@@ -222,7 +285,6 @@ def _fetch_official_openapi_list(tech_only=True):
     except Exception:
         pass
 
-    # 2. 上櫃 TPEx OpenAPI
     try:
         r_tpex = requests.get("https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O", headers=headers, timeout=12)
         if r_tpex.status_code == 200:
@@ -283,7 +345,7 @@ def get_tw_stock_list(token, tech_only=True):
 def download_market_data(tickers):
     all_dfs = {}
     batch_size = 200
-    bar = st.progress(0, text="下載 14 個月還原日 K 線中（含年線計算）...")
+    bar = st.progress(0, text="下載 14 個月還原日 K 線中（含年線與即時幾何型態掃描）...")
     total = (len(tickers) + batch_size - 1) // batch_size
     for idx, i in enumerate(range(0, len(tickers), batch_size)):
         batch = tickers[i:i + batch_size]
@@ -341,7 +403,6 @@ def check_inst_buy_5d(stock_id, token):
     return 0
 
 
-# 預先抓取大盤狀態以連動風控設定
 twii = get_twii_status(60)
 is_bear_market = bool(twii and twii["close"] < twii["ma60"])
 
@@ -351,12 +412,14 @@ with st.sidebar:
     min_vol = st.number_input("5日均量下限 (張)", 300, 10000, 1000, 100)
     min_price = st.number_input("最低股價 (元)", 10, 200, 20, 5)
     req_inst = st.checkbox("🏦 強制近 5 日三大法人買超 > 0", value=is_bear_market)
+    only_pattern = st.checkbox("🕯️ 僅顯示「觸發即時反轉/突破型態」標的", value=False)
     top_each = st.slider("每組顯示檔數 (TOP N)", 3, 10, 5)
     st.divider()
     st.caption(
-        "🏆 引擎 C 左側低接已鎖定回測黃金參數：\n"
-        "RSI ≤ 30 或月線負乖離 ≤ -10%\n"
-        "硬停損防守 -4.5%"
+        "⚡ 即時型態加分制（當天收盤確認）：\n"
+        "🔨 破底翻 / 鎚子止跌\n"
+        "🔥 多頭吞噬\n"
+        "📐 上升三角形收斂突破"
     )
     if not FINMIND_TOKEN:
         FINMIND_TOKEN = st.text_input("輸入 FinMind Token (查法人用)", type="password")
@@ -374,7 +437,7 @@ if twii:
     if is_bear_market:
         st.error(
             f"🚨 **大盤空頭防守警報**：加權指數目前位於季線（{twii['ma60']:,.0f}）下方！\n"
-            f"* 建議將總持股水位降至 **30% 以下**，已自動將「**🧲 引擎 C：左側超跌急跌低接**」置頂並預設開啟法人買超濾網。"
+            f"* 建議將總持股水位降至 **30% 以下**，已自動將「**🧲 引擎 C：左側超跌急跌低接**」置頂，並優先排序「🔨破底翻 / 🔥多頭吞噬」即時轉折股。"
         )
     else:
         st.success(
@@ -382,7 +445,7 @@ if twii:
         )
 
 tab1, tab2, tab3 = st.tabs([
-    "🚀 三引擎全天候選股 (突破 / 共振 / 左側低接)",
+    "🚀 三引擎全天候選股 (含即時型態偵測)",
     "📊 左側低接歷史勝率回測驗證",
     "🔔 自選股階梯支撐監控"
 ])
@@ -435,7 +498,10 @@ with tab1:
             ma20_bias = (curr_c - ma20) / ma20
             info = stock_map[t]
 
-            # 引擎 A：V6 強勢突破
+            pat_tags, pat_bonus = detect_instant_patterns(df)
+            pat_str = " ".join(pat_tags) if pat_tags else "—"
+
+            # 引擎 A：V6 強勢突破 + 上升三角形加分
             prev_20d_high = float(close.iloc[-21:-1].max())
             box_h, box_l = float(high.iloc[-6:-1].max()), float(low.iloc[-6:-1].min())
             box_range = (box_h - box_l) / box_l if box_l > 0 else 1.0
@@ -455,15 +521,18 @@ with tab1:
                 trail_ref = max(ma20, curr_c - 2.2 * curr_atr)
                 breakouts.append({
                     "ticker": t,
+                    "has_pattern": bool(pat_tags),
                     "代號": info["id"], "名稱": f"{info['name']} 🚀突破",
+                    "即時型態": pat_str,
                     "技術位階": f"量比 {vol_ratio:.1f}x / RSI {rsi:.0f}",
                     "現價": f"{curr_c:.1f} ({pct_chg:+.1f}%)",
                     "建議買點": f"{curr_c*0.995:.1f} ~ {curr_c*1.01:.1f}",
                     "賣點目標": f"{trail_ref:.1f} / {curr_c*1.09:.1f}",
-                    "雙重防守": f"{init_stop:.1f}", "sort_key": vol_ratio
+                    "雙重防守": f"{init_stop:.1f}",
+                    "sort_key": pat_bonus + vol_ratio * 10
                 })
 
-            # 引擎 B：黃金分割＋季線共振低接
+            # 引擎 B：黃金分割＋季線共振低接 + 即時反轉型態加分
             h60, l60 = float(high.iloc[-60:].max()), float(low.iloc[-60:].min())
             swing = h60 - l60
             if swing > 0 and (ma60 > ma60_20d_ago):
@@ -475,15 +544,18 @@ with tab1:
                     dual_stop = max(fib786, curr_c * 0.945)
                     rebounds.append({
                         "ticker": t,
+                        "has_pattern": bool(pat_tags),
                         "代號": info["id"], "名稱": f"{info['name']} {'🔥共振' if is_conf else '📐低接'}",
+                        "即時型態": pat_str,
                         "技術位階": f"{'季線共振' if is_conf else 'Fib回測'} / RSI {rsi:.0f}",
                         "現價": f"{curr_c:.1f} ({pct_chg:+.1f}%)",
                         "建議買點": f"{hit_fib*0.99:.1f} ~ {hit_fib*1.005:.1f}",
                         "賣點目標": f"{ma20:.1f} / {h60:.1f}",
-                        "雙重防守": f"{dual_stop:.1f}", "sort_key": (100 if is_conf else 0) + (50 - rsi)
+                        "雙重防守": f"{dual_stop:.1f}",
+                        "sort_key": pat_bonus + (100 if is_conf else 0) + (50 - rsi)
                     })
 
-            # 引擎 C：左側超跌低接（回測驗證黃金參數：RSI <= 30 或 月線負乖離 <= -10%，硬停損 -4.5%）
+            # 引擎 C：左側超跌低接（回測黃金參數 + 破底翻鎚子/多頭吞噬優先置頂）
             if swing > 0:
                 fib786 = h60 - swing * 0.786
                 near_ma120 = abs(curr_c - ma120) / ma120 <= 0.035 or abs(curr_l - ma120) / ma120 <= 0.035
@@ -495,18 +567,25 @@ with tab1:
 
                 if (near_ma120 or near_ma240 or near_fib786) and is_oversold and is_stabilizing:
                     sup_tag = "年線240MA" if near_ma240 else ("半年線120MA" if near_ma120 else "Fib 0.786")
-                    hard_stop = curr_c * 0.955  # 嚴格 -4.5% 硬停損
+                    hard_stop = curr_c * 0.955
                     target_bounce = min(ma20, curr_c * 1.08)
                     left_buys.append({
                         "ticker": t,
+                        "has_pattern": bool(pat_tags),
                         "代號": info["id"], "名稱": f"{info['name']} 🧲{sup_tag}",
+                        "即時型態": pat_str,
                         "技術位階": f"RSI {rsi:.0f} / 月乖離 {ma20_bias*100:.1f}%",
                         "現價": f"{curr_c:.1f} ({pct_chg:+.1f}%)",
                         "建議買點": f"{curr_c*0.985:.1f} ~ {curr_c:.1f}",
                         "賣點目標": f"{target_bounce:.1f} (月線/+8%)",
                         "雙重防守": f"{hard_stop:.1f} (-4.5%)",
-                        "sort_key": abs(ma20_bias) * 100 + (40 - rsi)
+                        "sort_key": pat_bonus * 2 + abs(ma20_bias) * 100 + (40 - rsi)
                     })
+
+        if only_pattern:
+            breakouts = [x for x in breakouts if x["has_pattern"]]
+            rebounds = [x for x in rebounds if x["has_pattern"]]
+            left_buys = [x for x in left_buys if x["has_pattern"]]
 
         breakouts = sorted(breakouts, key=lambda x: x["sort_key"], reverse=True)[:10]
         rebounds = sorted(rebounds, key=lambda x: x["sort_key"], reverse=True)[:10]
@@ -532,18 +611,17 @@ with tab1:
             )
             if data_list:
                 df_out = pd.DataFrame(data_list[:top_each])[
-                    ["代號", "名稱", "5日法人", "技術位階", "現價", "建議買點", "賣點目標", "雙重防守"]
+                    ["代號", "名稱", "即時型態", "5日法人", "技術位階", "現價", "建議買點", "賣點目標", "雙重防守"]
                 ]
                 st.dataframe(df_out, use_container_width=True, hide_index=True)
             else:
                 st.info("今日無符合此策略嚴格條件之標的。")
 
-        # 全寬度上下堆疊區塊：大盤空頭時自動將「引擎 C 左側低接」置頂
         if is_bear_market:
             render_engine_section(
                 "engine-card-left",
                 f"🧲 引擎 C：左側超跌急跌低接 TOP {top_each}（空頭優先置頂）",
-                "觸及半年線 / 年線 / Fib 0.786 深幅支撐，且符合回測黃金參數（RSI ≤ 30 或月線負乖離 ≤ -10%）＋ 止穩訊號，嚴守 -4.5% 硬停損。",
+                "觸及半年線 / 年線 / Fib 0.786 深幅支撐，符合黃金參數（RSI ≤ 30 或月線負乖離 ≤ -10%），若當日出現「🔨破底翻 / 🔥多頭吞噬」自動置頂排序。",
                 left_buys,
             )
             render_engine_section(
@@ -555,14 +633,14 @@ with tab1:
             render_engine_section(
                 "engine-card",
                 f"🚀 引擎 A：V6 強勢順勢突破 TOP {top_each}",
-                "均線多頭排列、季線乖離 ≤ 20%、6 日箱型整理後帶量突破 20 日高點並收實體紅 K。",
+                "均線多頭排列、季線乖離 ≤ 20%、6 日箱型整理後帶量突破 20 日高點（若具「📐上升三角」收斂突破特徵優先排序）。",
                 breakouts,
             )
         else:
             render_engine_section(
                 "engine-card",
                 f"🚀 引擎 A：V6 強勢順勢突破 TOP {top_each}",
-                "均線多頭排列、季線乖離 ≤ 20%、6 日箱型整理後帶量突破 20 日高點並收實體紅 K。",
+                "均線多頭排列、季線乖離 ≤ 20%、6 日箱型整理後帶量突破 20 日高點（若具「📐上升三角」收斂突破特徵優先排序）。",
                 breakouts,
             )
             render_engine_section(
@@ -574,18 +652,17 @@ with tab1:
             render_engine_section(
                 "engine-card-left",
                 f"🧲 引擎 C：左側超跌急跌低接 TOP {top_each}",
-                "觸及半年線 / 年線 / Fib 0.786 深幅支撐，且符合回測黃金參數（RSI ≤ 30 或月線負乖離 ≤ -10%）＋ 止穩訊號，嚴守 -4.5% 硬停損。",
+                "觸及半年線 / 年線 / Fib 0.786 深幅支撐，符合黃金參數（RSI ≤ 30 或月線負乖離 ≤ -10%），若當日出現「🔨破底翻 / 🔥多頭吞噬」自動置頂排序。",
                 left_buys,
             )
 
-        # K 線圖互動預覽區
         all_candidates = left_buys[:top_each] + rebounds[:top_each] + breakouts[:top_each] if is_bear_market else (
             breakouts[:top_each] + rebounds[:top_each] + left_buys[:top_each]
         )
         if all_candidates:
             st.divider()
-            st.subheader("🕯️ 篩選標的 K 線與五線譜 / 黃金分割位階預覽")
-            options = {f"{item['代號']} {item['名稱']} — 現價 {item['現價']}": item["ticker"] for item in all_candidates}
+            st.subheader("🕯️ 篩選標的 K 線與五線譜 / 即時型態標記預覽")
+            options = {f"{item['代號']} {item['名稱']} ({item['即時型態']}) — 現價 {item['現價']}": item["ticker"] for item in all_candidates}
             selected_label = st.selectbox("選擇要檢視技術線圖的標的：", list(options.keys()))
             sel_ticker = options[selected_label]
             if sel_ticker in market_data:
@@ -596,9 +673,9 @@ with tab2:
     st.caption("回測標的池：40 檔台股具代表性上市櫃電子權值與中小型成長股｜已扣除台股來回手續費與證交稅共 0.585%")
 
     bc1, bc2, bc3 = st.columns(3)
-    bt_mode = bc1.selectbox("策略參數模式", ["黃金定案版 (半年線/年線/Fib786)", "保守版 (僅限年線240MA＋量縮)"])
+    bt_mode = bc1.selectbox("策略參數模式", ["黃金定案版 (半年線/年線/Fib786)", "黃金版＋即時反轉型態(破底翻/吞噬)", "保守版 (僅限年線240MA＋量縮)"])
     bt_rsi = bc2.slider("RSI 超賣門檻 (≤)", 20, 45, 30 if "黃金" in bt_mode else 32)
-    bt_bias = bc3.slider("月線負乖離門檻 (%)", 4.0, 15.0, 10.0 if "黃金" in bt_mode else 10.0, 0.5)
+    bt_bias = bc3.slider("月線負乖離門檻 (%)", 4.0, 15.0, 10.0, 0.5)
 
     bc4, bc5 = st.columns(2)
     bt_tp = bc4.slider("反彈停利上限 (%) (或觸及月線即停利)", 4.0, 15.0, 8.0, 0.5)
@@ -637,6 +714,7 @@ with tab2:
                 while i < len(df) - 16:
                     c = close[i]
                     l_val = low[i]
+                    h_val = high[i]
                     o_val = open_p[i]
                     m20 = ma20[i]
                     m120 = ma120[i]
@@ -663,7 +741,17 @@ with tab2:
                     stab_ok = (c >= low[i - 1]) or (c > o_val) or ((min(c, o_val) - l_val) > abs(c - o_val) * 0.8)
                     vol_ok = (vol[i] <= v_ma5 * 0.85) if "保守版" in bt_mode else True
 
-                    if support_ok and oversold_ok and stab_ok and vol_ok:
+                    pattern_ok = True
+                    if "即時反轉型態" in bt_mode:
+                        body = abs(c - o_val)
+                        lower_sh = min(c, o_val) - l_val
+                        upper_sh = h_val - max(c, o_val)
+                        is_ham = (lower_sh >= max(body, c * 0.003) * 1.5) and (upper_sh <= lower_sh * 0.4)
+                        is_spr = (l_val < low[i - 5:i].min()) and (c > low[i - 5:i].min())
+                        is_eng = (close[i - 1] < open_p[i - 1]) and (c > o_val) and (o_val <= close[i - 1] * 1.003) and (c >= open_p[i - 1])
+                        pattern_ok = is_ham or is_spr or is_eng
+
+                    if support_ok and oversold_ok and stab_ok and vol_ok and pattern_ok:
                         entry_price = c
                         entry_date = dates[i].strftime("%Y-%m-%d")
                         is_bull = twii_ma60_map.get(entry_date, True)
@@ -672,7 +760,6 @@ with tab2:
                         exit_reason = "時間停損(15日)"
 
                         for d in range(1, 16):
-                            fut_c = close[i + d]
                             fut_h = high[i + d]
                             fut_l = low[i + d]
                             fut_m20 = ma20[i + d]
@@ -762,9 +849,10 @@ with tab3:
             h60, l60 = float(df["High"].iloc[-60:].max()), float(df["Low"].iloc[-60:].min())
             swing = h60 - l60
             pnl_str = f"{((curr_c - cost) / cost * 100):+.2f}%" if cost > 0 else "—"
+            pat_tags, _ = detect_instant_patterns(df)
             rows_out.append({
-                "代號": code, "現價": f"{curr_c:.1f}", "未實現損益": pnl_str,
-                "月線": f"{ma20:.1f}", "季線": f"{ma60:.1f}",
+                "代號": code, "現價": f"{curr_c:.1f}", "即時型態": " ".join(pat_tags) if pat_tags else "—",
+                "未實現損益": pnl_str, "月線": f"{ma20:.1f}", "季線": f"{ma60:.1f}",
                 "Fib 0.500": f"{h60 - swing*0.5:.1f}", "Fib 0.618": f"{h60 - swing*0.618:.1f}", "防守 0.786": f"{h60 - swing*0.786:.1f}"
             })
         if rows_out:
