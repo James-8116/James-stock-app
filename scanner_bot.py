@@ -357,7 +357,7 @@ def build_engine_box(title, accent_color, items):
                 },
                 {
                     "type": "text",
-                    "text": f"買點: {item['buy']} ｜ 賣點: {item['sell']}",
+                    "text": f"買點: {item['buy']} ｜ 抱波段: {item['sell']}",
                     "size": "xs",
                     "color": "#334155",
                     "margin": "xs",
@@ -391,7 +391,7 @@ def send_line_flex_message(twii, is_bear, breakouts, rebounds, left_buys):
         return
 
     now_tw = datetime.now(TW_TZ).strftime("%Y/%m/%d %H:%M")
-    status_badge = "🚨 空頭防守 (季線下)" if is_bear else "🟢 多頭順風 (季線上)"
+    status_badge = "🚨 空頭防守 (季線下，收緊RSI≤28)" if is_bear else "🟢 多頭順風 (季線上，抱波段守5日線)"
     header_bg = "#991B1B" if is_bear else "#1E3A8A"
 
     twii_text = f"加權 {twii['close']:,.0f} ({twii['pct']:+.2f}%) ｜ 季線 {twii['ma60']:,.0f}" if twii else "大盤報價讀取中"
@@ -407,7 +407,7 @@ def send_line_flex_message(twii, is_bear, breakouts, rebounds, left_buys):
         },
         {
             "type": "text",
-            "text": f"環境狀態：{status_badge}" + ("（已自動開啟法人買超濾網）" if is_bear else ""),
+            "text": f"環境狀態：{status_badge}",
             "size": "xs",
             "color": "#B91C1C" if is_bear else "#15803D",
             "margin": "xs",
@@ -450,7 +450,7 @@ def send_line_flex_message(twii, is_bear, breakouts, rebounds, left_buys):
                         "paddingAll": "14px",
                         "contents": [
                             {"type": "text", "text": "📊 台股 AI 三引擎選股訊號", "weight": "bold", "size": "md", "color": "#FFFFFF"},
-                            {"type": "text", "text": f"推播時間：{now_tw} (僅顯示觸發訊號標的)", "size": "xs", "color": "#E2E8F0", "margin": "xs"},
+                            {"type": "text", "text": f"推播時間：{now_tw} (同步回測抱波段策略)", "size": "xs", "color": "#E2E8F0", "margin": "xs"},
                         ],
                     },
                     "body": {
@@ -512,6 +512,7 @@ def main():
         if detect_sell_signals(df):
             continue
 
+        ma5 = float(close.rolling(5).mean().iloc[-1])
         ma20 = float(close.rolling(20).mean().iloc[-1])
         ma60_s = close.rolling(60).mean()
         ma60, ma60_20d_ago = float(ma60_s.iloc[-1]), float(ma60_s.iloc[-21])
@@ -535,6 +536,7 @@ def main():
         pat_tags, pat_bonus = detect_instant_patterns(df)
         pat_str = " ".join(pat_tags)
 
+        # 引擎 A：V6 強勢突破 + 上升三角形加分 + 抱波段移動停利
         prev_20d_high = float(close.iloc[-21:-1].max())
         box_h, box_l = float(high.iloc[-6:-1].max()), float(low.iloc[-6:-1].min())
         box_range = (box_h - box_l) / box_l if box_l > 0 else 1.0
@@ -551,17 +553,18 @@ def main():
             and (55 <= rsi <= 73)
         ):
             init_stop = max(curr_l * 0.99, curr_c - 1.8 * curr_atr, curr_c * 0.945)
-            trail_ref = max(ma20, curr_c - 2.2 * curr_atr)
+            trail_ref = max(ma5, curr_c - 2.0 * curr_atr)
             breakouts.append({
                 "id": info["id"], "name": info["name"], "pat": pat_str,
                 "price_str": f"{curr_c:.1f} ({pct_chg:+.1f}%)",
                 "buy": f"{curr_c*0.995:.1f}~{curr_c*1.01:.1f}",
-                "sell": f"{trail_ref:.1f}/{curr_c*1.09:.1f}",
+                "sell": f"守5日({trail_ref:.1f})/+10%({curr_c*1.10:.1f})",
                 "stop": f"{init_stop:.1f}",
                 "note": f"量比{vol_ratio:.1f}x",
                 "sort_key": pat_bonus + vol_ratio * 10,
             })
 
+        # 引擎 B：黃金分割＋季線共振 + 過月線改守5日線抱波段
         h60, l60 = float(high.iloc[-60:].max()), float(low.iloc[-60:].min())
         swing = h60 - l60
         if swing > 0 and (ma60 > ma60_20d_ago):
@@ -575,31 +578,33 @@ def main():
                     "id": info["id"], "name": info["name"], "pat": pat_str,
                     "price_str": f"{curr_c:.1f} ({pct_chg:+.1f}%)",
                     "buy": f"{hit_fib*0.99:.1f}~{hit_fib*1.005:.1f}",
-                    "sell": f"{ma20:.1f}/{h60:.1f}",
+                    "sell": f"過月({ma20:.1f})守5日/前高({h60:.1f})",
                     "stop": f"{dual_stop:.1f}",
                     "note": "🔥季線共振" if is_conf else "📐Fib回測",
                     "sort_key": pat_bonus + (100 if is_conf else 0) + (50 - rsi),
                 })
 
+        # 引擎 C：左側超跌低接（同步回測結論：空頭收緊 RSI<=28，過月線改守5日線抱波段）
         if swing > 0:
             fib786 = h60 - swing * 0.786
             near_ma120 = abs(curr_c - ma120) / ma120 <= 0.035 or abs(curr_l - ma120) / ma120 <= 0.035
             near_ma240 = (ma240 is not None and not pd.isna(ma240)) and (abs(curr_c - ma240) / ma240 <= 0.035 or abs(curr_l - ma240) / ma240 <= 0.035)
             near_fib786 = abs(curr_c - fib786) / fib786 <= 0.030 or abs(curr_l - fib786) / fib786 <= 0.030
 
-            is_oversold = (rsi <= 30.0) or (ma20_bias <= -0.10)
+            eff_rsi_limit = 28.0 if is_bear else 30.0
+            is_oversold = (rsi <= eff_rsi_limit) or (ma20_bias <= -0.10)
             is_stabilizing = (curr_c >= l_prev) or (curr_c > curr_o) or ((min(curr_c, curr_o) - curr_l) > abs(curr_c - curr_o) * 0.8)
 
             if (near_ma120 or near_ma240 or near_fib786) and is_oversold and is_stabilizing:
                 sup_tag = "年線" if near_ma240 else ("半年線" if near_ma120 else "Fib786")
-                hard_stop = curr_c * 0.955
-                target_bounce = min(ma20, curr_c * 1.08)
+                hard_stop = curr_c * 0.945
+                target_bounce = curr_c * 1.10
                 left_buys.append({
                     "id": info["id"], "name": info["name"], "pat": pat_str,
                     "price_str": f"{curr_c:.1f} ({pct_chg:+.1f}%)",
                     "buy": f"{curr_c*0.985:.1f}~{curr_c:.1f}",
-                    "sell": f"{target_bounce:.1f}",
-                    "stop": f"{hard_stop:.1f}(-4.5%)",
+                    "sell": f"過月({ma20:.1f})守5日/+10%({target_bounce:.1f})",
+                    "stop": f"{hard_stop:.1f}(-5.5%)",
                     "note": f"🧲{sup_tag}/RSI{rsi:.0f}",
                     "sort_key": pat_bonus * 2 + abs(ma20_bias) * 100 + (40 - rsi),
                 })
