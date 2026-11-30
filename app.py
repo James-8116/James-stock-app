@@ -292,7 +292,7 @@ def render_candlestick_chart(df, title_label):
         fig.add_trace(go.Scatter(x=dates_str, y=ma240, mode="lines", name="年線 (240MA)", line=dict(color="#475569", width=1.6, dash="dashdot")))
 
     buy_x, buy_y, buy_txt = [], [], []
-    sell_x, sell_y, sell_txt = [], [], []
+    sell_x, sell_y, sell_txt, sell_c = [], [], [], []
     start_offset = len(df) - len(sub)
     min_gap = max(3, lookback // 12)
 
@@ -304,15 +304,39 @@ def render_candlestick_chart(df, title_label):
         b_tags, _ = detect_instant_patterns(slice_df, strict_chart_filter=True)
         s_tags = detect_sell_signals(slice_df)
 
-        if b_tags and (idx_in_sub == len(sub) - 1 or not buy_x or idx_in_sub - dates_str.index(buy_x[-1]) >= min_gap):
-            buy_x.append(dates_str[idx_in_sub])
-            buy_y.append(float(sub["Low"].iloc[idx_in_sub]) * 0.985)
-            buy_txt.append(" ".join(b_tags))
+        if b_tags:
+            gap = idx_in_sub - dates_str.index(buy_x[-1]) if buy_x else 999
+            curr_l = float(sub["Low"].iloc[idx_in_sub])
+            is_true_bottom = any(k in b_tags for k in ("底部止跌", "破底翻"))
+            prev_is_bottom = bool(buy_txt and any(k in buy_txt[-1] for k in ("底部止跌", "破底翻")))
+            if gap >= min_gap or idx_in_sub == len(sub) - 1:
+                buy_x.append(dates_str[idx_in_sub])
+                buy_y.append(curr_l * 0.985)
+                buy_txt.append(" ".join(b_tags))
+            elif is_true_bottom and buy_y and (not prev_is_bottom or curr_l < (buy_y[-1] / 0.985)):
+                buy_x[-1] = dates_str[idx_in_sub]
+                buy_y[-1] = curr_l * 0.985
+                buy_txt[-1] = " ".join(b_tags)
 
-        if s_tags and (idx_in_sub == len(sub) - 1 or not sell_x or idx_in_sub - dates_str.index(sell_x[-1]) >= min_gap):
-            sell_x.append(dates_str[idx_in_sub])
-            sell_y.append(float(sub["High"].iloc[idx_in_sub]) * 1.015)
-            sell_txt.append(" ".join(s_tags))
+        if s_tags:
+            gap = idx_in_sub - dates_str.index(sell_x[-1]) if sell_x else 999
+            curr_h = float(sub["High"].iloc[idx_in_sub])
+            curr_c = float(sub["Close"].iloc[idx_in_sub])
+            is_top_reversal = any(k in s_tags for k in ("高檔避雷針", "高檔夜星", "空頭吞噬"))
+            is_ma20_break = "破月線轉弱" in s_tags
+            if gap >= min_gap or idx_in_sub == len(sub) - 1:
+                sell_x.append(dates_str[idx_in_sub])
+                sell_y.append(curr_h * 1.015)
+                sell_txt.append(" ".join(s_tags))
+                sell_c.append(curr_c)
+            elif sell_y and (
+                (is_top_reversal and curr_h > (sell_y[-1] / 1.015))
+                or (is_ma20_break and sell_c and curr_c < sell_c[-1] * 0.985)
+            ):
+                sell_x[-1] = dates_str[idx_in_sub]
+                sell_y[-1] = curr_h * 1.015
+                sell_txt[-1] = " ".join(s_tags)
+                sell_c[-1] = curr_c
 
     if buy_x:
         fig.add_trace(
