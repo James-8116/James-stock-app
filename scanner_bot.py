@@ -55,16 +55,26 @@ def detect_instant_patterns(df):
     c = float(df["Close"].iloc[-1])
 
     o_prev = float(df["Open"].iloc[-2])
+    h_prev = float(df["High"].iloc[-2])
+    l_prev = float(df["Low"].iloc[-2])
     c_prev = float(df["Close"].iloc[-2])
+
+    o_prev2 = float(df["Open"].iloc[-3])
+    c_prev2 = float(df["Close"].iloc[-3])
     l_prev5 = float(df["Low"].iloc[-6:-1].min())
+
+    v = float(df["Volume"].iloc[-1])
+    v_ma5 = float(df["Volume"].iloc[-6:-1].mean()) if len(df) >= 6 else v
 
     body = abs(c - o)
     lower_shadow = min(c, o) - l
     upper_shadow = h - max(c, o)
+    pct_chg = (c - c_prev) / c_prev * 100 if c_prev > 0 else 0.0
 
     tags = []
     bonus = 0
 
+    # 1. 破底翻 / 鎚子線 (Spring / Hammer)
     is_hammer = (lower_shadow >= max(body, c * 0.003) * 1.5) and (upper_shadow <= lower_shadow * 0.4)
     is_spring = (l < l_prev5) and (c > l_prev5) and (c >= o or is_hammer)
     if is_spring:
@@ -74,10 +84,45 @@ def detect_instant_patterns(df):
         tags.append("🔨鎚子止跌")
         bonus += 25
 
-    if (c_prev < o_prev) and (c > o) and (o <= c_prev * 1.003) and (c >= o_prev):
+    # 2. 多頭吞噬 (Bullish Engulfing) vs 貫穿線 (Piercing Line)
+    is_engulfing = (c_prev < o_prev) and (c > o) and (o <= c_prev * 1.003) and (c >= o_prev)
+    prev_mid = (o_prev + c_prev) / 2.0
+    is_piercing = (c_prev < o_prev) and (c > o) and (o <= l_prev * 1.005) and (c >= prev_mid) and not is_engulfing
+
+    if is_engulfing:
         tags.append("🔥多頭吞噬")
         bonus += 35
+    elif is_piercing:
+        tags.append("🗡️貫穿止跌")
+        bonus += 28
 
+    # 3. 晨星轉折 (Morning Star)
+    prev_body = abs(c_prev - o_prev)
+    prev2_body = abs(c_prev2 - o_prev2)
+    is_morning_star = (
+        (c_prev2 < o_prev2)
+        and (prev2_body > c_prev2 * 0.015)
+        and (prev_body <= prev2_body * 0.45)
+        and (c > o)
+        and (c >= (o_prev2 + c_prev2) / 2.0)
+    )
+    if is_morning_star and "🔥多頭吞噬" not in tags:
+        tags.append("🌅晨星轉折")
+        bonus += 35
+
+    # 4. 帶量長紅反攻 (Strong Bullish Reversal Bar)
+    is_strong_reversal = (
+        (pct_chg >= 3.5)
+        and (c > o)
+        and (upper_shadow <= body * 0.35)
+        and (c > h_prev)
+        and (v >= v_ma5 * 1.1)
+    )
+    if is_strong_reversal and not any(t in tags for t in ["🔥多頭吞噬", "🗡️貫穿止跌", "🌅晨星轉折"]):
+        tags.append("⚡長紅反攻")
+        bonus += 30
+
+    # 5. 上升三角形 / 收斂墊高突破 (Ascending Triangle)
     sub12 = df.iloc[-13:-1]
     if len(sub12) >= 10:
         first_half_low = float(sub12["Low"].iloc[:6].min())
@@ -469,7 +514,7 @@ def main():
                     "sort_key": pat_bonus + (100 if is_conf else 0) + (50 - rsi),
                 })
 
-        # 引擎 C：左側超跌低接（回測黃金參數 + 破底翻鎚子/多頭吞噬優先置頂）
+        # 引擎 C：左側超跌低接（回測黃金參數 + 即時反轉型態優先置頂）
         if swing > 0:
             fib786 = h60 - swing * 0.786
             near_ma120 = abs(curr_c - ma120) / ma120 <= 0.035 or abs(curr_l - ma120) / ma120 <= 0.035
