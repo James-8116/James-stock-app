@@ -68,7 +68,7 @@ def resolve_tw_stock_name(code):
             r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=5).json()
             res_list = r.get("chart", {}).get("result") or []
             if res_list:
-                meta = res_list[0].get("meta", {})
+                meta = res_list.get("meta", {})
                 s_name = str(meta.get("shortName") or meta.get("longName") or "").strip()
                 if s_name and s_name != f"{code}{suffix}":
                     return s_name
@@ -126,9 +126,10 @@ def detect_instant_patterns(df, strict_chart_filter=False):
         ma60_bias = (c - ma60) / ma60 if ma60 > 0 else 0.0
 
         was_below_ma60_5d = float(close_s.iloc[-6:-1].min()) < ma60
-        base_breakout = was_below_ma60_5d and (c > ma20) and (c > ma60) and (c > o) and (pct_chg >= 3.0) and (rsi_val <= 66.0)
+        is_strong_surge = ((c > o) and (pct_chg >= 3.0)) or (pct_chg >= 4.5)
+        base_breakout = was_below_ma60_5d and (c > ma20) and (c > ma60) and is_strong_surge and (rsi_val <= 68.0)
 
-        if not has_ma240 and (c < ma60 * 0.88) and (rsi_val <= 32.0 or ma20_bias <= -0.09) and (c > o) and (l >= l_prev * 0.995):
+        if not has_ma240 and (c < ma60 * 0.85) and (rsi_val <= 30.0 or ma20_bias <= -0.10) and (c > o) and (l >= l_prev * 0.995):
             deep_bottom_stabilize = True
 
         if strict_chart_filter:
