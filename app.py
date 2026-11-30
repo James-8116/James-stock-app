@@ -116,6 +116,8 @@ def detect_instant_patterns(df, strict_chart_filter=False):
     reclaim_ma240 = has_ma240 and (float(df["Low"].iloc[-3:].min()) < ma240_val) and (c > ma240_val * 1.005) and (c > o)
 
     base_breakout = False
+    deep_bottom_stabilize = below_ma240_stabilize
+
     if len(df) >= 60:
         ma20 = float(close_s.rolling(20).mean().iloc[-1])
         ma60 = float(close_s.rolling(60).mean().iloc[-1])
@@ -123,7 +125,11 @@ def detect_instant_patterns(df, strict_chart_filter=False):
         ma20_bias = (c - ma20) / ma20 if ma20 > 0 else 0.0
         ma60_bias = (c - ma60) / ma60 if ma60 > 0 else 0.0
 
-        base_breakout = (c_prev < ma60) and (c > ma20) and (c > ma60) and (c > o) and (pct_chg >= 3.0) and (rsi_val <= 66.0)
+        was_below_ma60_5d = float(close_s.iloc[-6:-1].min()) < ma60
+        base_breakout = was_below_ma60_5d and (c > ma20) and (c > ma60) and (c > o) and (pct_chg >= 3.0) and (rsi_val <= 66.0)
+
+        if not has_ma240 and (c < ma60 * 0.88) and (rsi_val <= 32.0 or ma20_bias <= -0.09) and (c > o) and (l >= l_prev * 0.995):
+            deep_bottom_stabilize = True
 
         if strict_chart_filter:
             sub60 = df.iloc[-60:]
@@ -133,7 +139,7 @@ def detect_instant_patterns(df, strict_chart_filter=False):
 
             if c < ma60:
                 is_deep_oversold = (rsi_val <= 34.0) or (ma20_bias <= -0.085)
-                near_deep_support = below_ma240_stabilize or reclaim_ma240 or (abs(l - fib786) / fib786 <= 0.025)
+                near_deep_support = deep_bottom_stabilize or reclaim_ma240 or (abs(l - fib786) / fib786 <= 0.025)
                 if not (is_deep_oversold and near_deep_support):
                     return [], 0
             else:
@@ -182,7 +188,7 @@ def detect_instant_patterns(df, strict_chart_filter=False):
         tags.append("長紅反攻")
         bonus += 30
 
-    if not tags and below_ma240_stabilize:
+    if not tags and deep_bottom_stabilize:
         tags.append("底部止跌")
         bonus += 30
 
