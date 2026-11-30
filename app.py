@@ -54,7 +54,6 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
-
 components.html(
     """
     <script>
@@ -78,7 +77,7 @@ except Exception:
     _secret_token = ""
 
 FINMIND_TOKEN = "".join(str(_secret_token or os.environ.get("FINMIND_TOKEN", "")).split())
-FINMIND_URL = "https://api.finmindtrade.com/api/v4/data"
+FINMIND_URL = "https://finmindtrade.com"
 TW_TZ = timezone(timedelta(hours=8))
 
 TECH_INDUSTRIES = {
@@ -99,8 +98,6 @@ BACKTEST_UNIVERSE = [
     "3533.TW", "2383.TW", "6239.TW", "2449.TW", "3044.TW", "2368.TW", "2356.TW", "2324.TW",
     "8046.TW", "3189.TW", "2353.TW", "2377.TW", "5483.TWO", "6488.TWO", "3105.TWO", "8299.TWO"
 ]
-
-
 def calculate_rsi(series, period=14):
     delta = series.diff()
     gain, loss = delta.clip(lower=0), -delta.clip(upper=0)
@@ -116,8 +113,7 @@ def calculate_atr(df, period=14):
     return tr.rolling(period).mean()
 
 
-def detect_instant_patterns(df):
-    """即時反轉與突破 K 線幾何型態偵測（不需等第二隻腳，當天收盤確認）"""
+def detect_instant_patterns(df, strict_chart_filter=False):
     if len(df) < 15:
         return [], 0
     o = float(df["Open"].iloc[-1])
@@ -134,21 +130,52 @@ def detect_instant_patterns(df):
     upper_shadow = h - max(c, o)
     pct_chg = (c - c_prev) / c_prev * 100 if c_prev > 0 else 0.0
 
+    if strict_chart_filter and len(df) >= 60:
+        close_s = df["Close"]
+        ma20 = float(close_s.rolling(20).mean().iloc[-1])
+        ma60 = float(close_s.rolling(60).mean().iloc[-1])
+        ma120 = float(close_s.rolling(120).mean().iloc[-1]) if len(df) >= 120 else ma60
+        ma240 = float(close_s.rolling(240).mean().iloc[-1]) if len(df) >= 240 else ma120
+        rsi_val = float(calculate_rsi(close_s, 14).iloc[-1])
+        ma20_bias = (c - ma20) / ma20 if ma20 > 0 else 0.0
+        ma60_bias = (c - ma60) / ma60 if ma60 > 0 else 0.0
+
+        sub60 = df.iloc[-60:]
+        h60, l60 = float(sub60["High"].max()), float(sub60["Low"].min())
+        swing = h60 - l60
+        fib618 = h60 - swing * 0.618
+        fib786 = h60 - swing * 0.786
+
+        if c < ma60:
+            is_oversold = (rsi_val <= 33.0) or (ma20_bias <= -0.08)
+            near_support = (
+                abs(l - ma120) / ma120 <= 0.035
+                or abs(l - ma240) / ma240 <= 0.035
+                or abs(l - fib618) / fib618 <= 0.025
+                or abs(l - fib786) / fib786 <= 0.030
+                or l <= l60 * 1.02
+            )
+            if not (is_oversold and near_support):
+                return [], 0
+        else:
+            if c < ma20 * 0.99 or rsi_val > 68.0 or ma60_bias > 0.12:
+                return [], 0
+
     tags = []
     bonus = 0
 
     is_hammer = (lower_shadow >= max(body, c * 0.003) * 1.5) and (upper_shadow <= lower_shadow * 0.4)
     is_spring = (l < l_prev5) and (c > l_prev5) and (c >= o or is_hammer)
     if is_spring:
-        tags.append("🔨破底翻")
+        tags.append("破底翻")
         bonus += 35
     elif is_hammer:
-        tags.append("🔨鎚子止跌")
+        tags.append("鎚子止跌")
         bonus += 25
 
     is_engulfing = (c_prev < o_prev) and (c > o) and (o <= c_prev * 1.003) and (c >= o_prev)
     if is_engulfing:
-        tags.append("🔥多頭吞噬")
+        tags.append("多頭吞噬")
         bonus += 35
 
     o_prev2 = float(df["Open"].iloc[-3])
@@ -162,14 +189,14 @@ def detect_instant_patterns(df):
         and (c >= (o_prev2 + c_prev2) / 2.0)
     )
     if is_morning_star and not is_engulfing:
-        tags.append("🌟晨星反轉")
+        tags.append("晨星反轉")
         bonus += 35
 
     prev_black_body = o_prev - c_prev
     is_piercing = (c_prev < o_prev) and (c > o) and (c >= c_prev + prev_black_body * 0.5) and (pct_chg >= 2.5)
     is_strong_rebound_k = (c > o) and (pct_chg >= 3.5) and (upper_shadow <= body * 0.35)
     if (is_piercing or is_strong_rebound_k) and not is_engulfing and not is_morning_star:
-        tags.append("⚡長紅反攻")
+        tags.append("長紅反攻")
         bonus += 30
 
     sub12 = df.iloc[-13:-1]
@@ -181,14 +208,11 @@ def detect_instant_patterns(df):
         flat_top = (high_max - high_min_peak) / high_max <= 0.025 if high_max > 0 else False
         rising_lows = second_half_low > first_half_low * 1.012
         if flat_top and rising_lows and c >= high_max * 0.995:
-            tags.append("📐上升三角")
+            tags.append("上升三角")
             bonus += 30
 
     return tags, bonus
-
-
 def detect_sell_signals(df):
-    """頂部轉弱與停利賣點偵測（高檔夜星、空頭吞噬、高檔避雷針、破月線轉弱）"""
     if len(df) < 22:
         return []
     o = float(df["Open"].iloc[-1])
@@ -213,7 +237,6 @@ def detect_sell_signals(df):
 
     sell_tags = []
 
-    # 1. 高檔夜星反轉 (Evening Star)
     prev2_red_body = c_prev2 - o_prev2
     prev1_body = abs(c_prev - o_prev)
     is_evening_star = (
@@ -224,9 +247,8 @@ def detect_sell_signals(df):
         and (c <= (o_prev2 + c_prev2) / 2.0)
     )
     if is_evening_star:
-        sell_tags.append("⚠️高檔夜星")
+        sell_tags.append("高檔夜星")
 
-    # 2. 空頭吞噬 (Bearish Engulfing)
     is_bear_engulfing = (
         near_20d_high
         and (c_prev > o_prev)
@@ -235,20 +257,18 @@ def detect_sell_signals(df):
         and (c <= o_prev)
     )
     if is_bear_engulfing and not is_evening_star:
-        sell_tags.append("⚠️空頭吞噬")
+        sell_tags.append("空頭吞噬")
 
-    # 3. 高檔避雷針（長上影線出貨）
     is_shooting_star = (
         near_20d_high
         and (upper_shadow >= max(body, c * 0.004) * 1.8)
         and (lower_shadow <= upper_shadow * 0.4)
     )
     if is_shooting_star and not sell_tags:
-        sell_tags.append("⚠️高檔避雷針")
+        sell_tags.append("高檔避雷針")
 
-    # 4. 帶量長黑跌破月線轉弱
     if (c_prev >= ma20_prev) and (c < ma20) and (c < o) and (pct_chg <= -2.0):
-        sell_tags.append("⚠️破月線轉弱")
+        sell_tags.append("破月線轉弱")
 
     return sell_tags
 
@@ -287,25 +307,24 @@ def render_candlestick_chart(df, title_label):
     if ma240 is not None and not ma240.isna().all():
         fig.add_trace(go.Scatter(x=dates_str, y=ma240, mode="lines", name="年線 (240MA)", line=dict(color="#475569", width=1.6, dash="dashdot")))
 
-    # 掃描近 60 日內出現的所有買進/止跌轉折訊號 (▲) 與頂部賣出轉弱訊號 (▼)
     buy_x, buy_y, buy_txt = [], [], []
     sell_x, sell_y, sell_txt = [], [], []
     start_offset = len(df) - len(sub)
 
     for idx_in_sub in range(len(sub)):
         abs_idx = start_offset + idx_in_sub
-        if abs_idx < 22:
+        if abs_idx < 60:
             continue
         slice_df = df.iloc[:abs_idx + 1]
-        b_tags, _ = detect_instant_patterns(slice_df)
+        b_tags, _ = detect_instant_patterns(slice_df, strict_chart_filter=True)
         s_tags = detect_sell_signals(slice_df)
 
-        if b_tags and (idx_in_sub == len(sub) - 1 or not buy_x or idx_in_sub - dates_str.index(buy_x[-1]) >= 4):
+        if b_tags and (idx_in_sub == len(sub) - 1 or not buy_x or idx_in_sub - dates_str.index(buy_x[-1]) >= 5):
             buy_x.append(dates_str[idx_in_sub])
             buy_y.append(float(sub["Low"].iloc[idx_in_sub]) * 0.985)
             buy_txt.append(b_tags[0])
 
-        if s_tags and (idx_in_sub == len(sub) - 1 or not sell_x or idx_in_sub - dates_str.index(sell_x[-1]) >= 4):
+        if s_tags and (idx_in_sub == len(sub) - 1 or not sell_x or idx_in_sub - dates_str.index(sell_x[-1]) >= 5):
             sell_x.append(dates_str[idx_in_sub])
             sell_y.append(float(sub["High"].iloc[idx_in_sub]) * 1.015)
             sell_txt.append(s_tags[0])
@@ -355,8 +374,6 @@ def render_candlestick_chart(df, title_label):
         yaxis=dict(title="股價 (元)"),
     )
     st.plotly_chart(fig, use_container_width=True)
-
-
 @st.cache_data(ttl=55)
 def get_twii_status(lookback_days=60):
     try:
@@ -390,7 +407,7 @@ def get_tw_stock_list(token, tech_only=True):
     headers = {"User-Agent": "Mozilla/5.0"}
 
     try:
-        r_twse = requests.get("https://openapi.twse.com.tw/v1/opendata/t187ap03_L", headers=headers, timeout=12)
+        r_twse = requests.get("https://twse.com.tw", headers=headers, timeout=12)
         if r_twse.status_code == 200:
             for item in r_twse.json():
                 code = str(item.get("公司代號", "")).strip()
@@ -404,7 +421,7 @@ def get_tw_stock_list(token, tech_only=True):
         pass
 
     try:
-        r_tpex = requests.get("https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O", headers=headers, timeout=12)
+        r_tpex = requests.get("https://tpex.org.tw", headers=headers, timeout=12)
         if r_tpex.status_code == 200:
             for item in r_tpex.json():
                 code = str(item.get("SecuritiesCompanyCode", "")).strip()
@@ -451,8 +468,6 @@ def get_tw_stock_list(token, tech_only=True):
             pass
 
     return {}, "連線異常"
-
-
 @st.cache_data(ttl=3600)
 def download_market_data(tickers):
     all_dfs = {}
@@ -583,7 +598,6 @@ def run_left_side_backtest(mode, rsi_thresh, bias_thresh, tp_pct, sl_pct, max_ho
                     hold_days = j
                     day_h = float(high.iloc[i + j])
                     day_l = float(low.iloc[i + j])
-                    day_c = float(close.iloc[i + j])
                     day_m20 = float(ma20.iloc[i + j])
 
                     stop_price = entry_price * (1 - sl_pct / 100.0)
@@ -620,8 +634,6 @@ def run_left_side_backtest(mode, rsi_thresh, bias_thresh, tp_pct, sl_pct, max_ho
                 i += 1
 
     return pd.DataFrame(trades)
-
-
 def check_inst_buy_5d(stock_id, token):
     if not token:
         return 0
@@ -680,7 +692,6 @@ tab1, tab2, tab3 = st.tabs([
     "📊 左側低接歷史勝率回測驗證",
     "🔔 自選股階梯支撐監控"
 ])
-
 with tab1:
     b1, b2 = st.columns(2)
     run_scan = b1.button("🚀 執行三引擎全天候掃描", type="primary", use_container_width=True)
@@ -736,7 +747,6 @@ with tab1:
             if only_pattern and not pat_tags:
                 continue
 
-            # 引擎 A：V6 強勢突破 + 上升三角形收斂突破加分
             prev_20d_high = float(close.iloc[-21:-1].max())
             box_h, box_l = float(high.iloc[-6:-1].max()), float(low.iloc[-6:-1].min())
             box_range = (box_h - box_l) / box_l if box_l > 0 else 1.0
@@ -767,7 +777,6 @@ with tab1:
                     "_df": df, "_label": label
                 })
 
-            # 引擎 B：黃金分割＋季線共振低接 + 即時反轉型態加分
             h60, l60 = float(high.iloc[-60:].max()), float(low.iloc[-60:].min())
             swing = h60 - l60
             if swing > 0 and (ma60 > ma60_20d_ago):
@@ -791,7 +800,6 @@ with tab1:
                         "_df": df, "_label": label
                     })
 
-            # 引擎 C：左側超跌低接（回測驗證黃金參數 + 5大即時反轉型態優先置頂）
             if swing > 0:
                 fib786 = h60 - swing * 0.786
                 near_ma120 = abs(curr_c - ma120) / ma120 <= 0.035 or abs(curr_l - ma120) / ma120 <= 0.035
@@ -817,7 +825,6 @@ with tab1:
                         "sort_key": pat_bonus * 2 + abs(ma20_bias) * 100 + (40 - rsi),
                         "_df": df, "_label": label
                     })
-
         breakouts = sorted(breakouts, key=lambda x: x["sort_key"], reverse=True)[:10]
         rebounds = sorted(rebounds, key=lambda x: x["sort_key"], reverse=True)[:10]
         left_buys = sorted(left_buys, key=lambda x: x["sort_key"], reverse=True)[:10]
@@ -858,7 +865,7 @@ with tab1:
         if is_bear_market:
             render_engine_section(
                 f"🧲 引擎 C：左側超跌急跌低接 TOP {top_each}（空頭優先置頂）",
-                "觸及半年線 / 年線 / Fib 0.786 深幅支撐，符合黃金參數（RSI ≤ 30 或月線負乖離 ≤ -10%），出現「🔨破底翻 / 🔥吞噬 / 🌟晨星 / ⚡長紅反攻」自動置頂排序。",
+                "觸及半年線 / 年線 / Fib 0.786 深幅支撐，符合黃金參數（RSI ≤ 30 或月線負乖離 ≤ -10%），出現「破底翻 / 吞噬 / 晨星 / 長紅反攻」自動置頂排序。",
                 left_buys,
                 "engine-card-amber",
             )
@@ -870,14 +877,14 @@ with tab1:
             )
             render_engine_section(
                 f"🚀 引擎 A：V6 強勢突破 TOP {top_each}",
-                "均線多頭排列、季線上揚且乖離率 ≤ 20%，經過箱型整理或「📐上升三角」收斂後帶量突破 20 日高點。",
+                "均線多頭排列、季線上揚且乖離率 ≤ 20%，經過箱型整理或「上升三角」收斂後帶量突破 20 日高點。",
                 breakouts,
                 "engine-card-blue",
             )
         else:
             render_engine_section(
                 f"🚀 引擎 A：V6 強勢突破 TOP {top_each}",
-                "均線多頭排列、季線上揚且乖離率 ≤ 20%，經過箱型整理或「📐上升三角」收斂後帶量突破 20 日高點。",
+                "均線多頭排列、季線上揚且乖離率 ≤ 20%，經過箱型整理或「上升三角」收斂後帶量突破 20 日高點。",
                 breakouts,
                 "engine-card-blue",
             )
@@ -955,7 +962,6 @@ with tab2:
 
             st.markdown("#### 📋 最近 20 筆歷史模擬交易明細")
             st.dataframe(bt_df.sort_values("進場日", ascending=False).head(20), use_container_width=True, hide_index=True)
-
 with tab3:
     st.subheader("🔔 自選股階梯支撐與頂部賣點監控")
     st.caption("直接點擊下方表格輸入或增減股票代號，系統將自動偵測買進止跌訊號（▲）與頂部轉弱賣點（▼），並算出反壓目標與支撐防線：")
@@ -995,17 +1001,16 @@ with tab3:
         fib618 = h60 - swing * 0.618
         fib786 = h60 - swing * 0.786
 
-        buy_tags, _ = detect_instant_patterns(df)
+        buy_tags, _ = detect_instant_patterns(df, strict_chart_filter=True)
         sell_tags = detect_sell_signals(df)
-        all_tags = sell_tags + buy_tags
+        all_tags = [f"▼{t}" for t in sell_tags] + [f"▲{t}" for t in buy_tags]
         pat_str = " ".join(all_tags) if all_tags else "—"
 
-        # 上方反彈壓力賣點目標
         resist_targets = [x for x in (ma20, ma60, fib500, h60) if x > curr_c * 1.01]
         sell_target_str = f"{min(resist_targets):.1f} / {h60:.1f}" if resist_targets else f"{h60:.1f} (波段前高)"
 
         if sell_tags:
-            status_tag = f"🚨觸發賣訊({sell_tags[0].replace('⚠️','')})"
+            status_tag = f"🚨觸發賣訊({sell_tags[0]})"
         elif curr_c < fib786:
             status_tag = "⚠️跌破0.786"
         elif curr_c < ma60:
