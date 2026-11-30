@@ -863,78 +863,75 @@ with tab2:
 
 with tab3:
     st.subheader("🔔 自選股階梯支撐與五線譜防守速查")
-    st.caption("直接點擊表格輸入或增減股票代號，系統將自動帶出中文股名、即時型態、RSI 與五線譜支撐位階：")
+    st.caption("直接點擊下方表格輸入或增減股票代號，系統將自動帶出中文股名、即時型態、RSI 與五線譜支撐位階：")
 
     full_stock_map, _ = get_tw_stock_list(FINMIND_TOKEN, tech_only=False)
     code_to_name = {v["id"]: v["name"] for v in full_stock_map.values()}
 
-    col_watch_left, col_watch_right = st.columns([1.15, 1])
+    edited_df = st.data_editor(
+        pd.DataFrame(DEFAULT_HOLDINGS),
+        num_rows="dynamic",
+        use_container_width=True,
+        hide_index=True,
+    )
+    rows_out = []
+    watch_chart_dict = {}
+    for _, r in edited_df.iterrows():
+        code = str(r.get("代號", "")).strip()
+        if not code:
+            continue
+        df = fetch_single_stock_history(code)
+        if df.empty or len(df) < 60:
+            continue
 
-    with col_watch_left:
-        edited_df = st.data_editor(
-            pd.DataFrame(DEFAULT_HOLDINGS),
-            num_rows="dynamic",
-            use_container_width=True,
-            hide_index=True,
-        )
-        rows_out = []
-        watch_chart_dict = {}
-        for _, r in edited_df.iterrows():
-            code = str(r.get("代號", "")).strip()
-            if not code:
-                continue
-            df = fetch_single_stock_history(code)
-            if df.empty or len(df) < 60:
-                continue
+        stock_name = code_to_name.get(code, "")
+        label_title = f"{code} {stock_name}".strip()
 
-            stock_name = code_to_name.get(code, "")
-            label_title = f"{code} {stock_name}".strip()
+        curr_c = float(df["Close"].iloc[-1])
+        prev_c = float(df["Close"].iloc[-2])
+        pct_chg = (curr_c - prev_c) / prev_c * 100
+        ma20 = float(df["Close"].rolling(20).mean().iloc[-1])
+        ma60 = float(df["Close"].rolling(60).mean().iloc[-1])
+        rsi_val = float(calculate_rsi(df["Close"], 14).iloc[-1])
 
-            curr_c = float(df["Close"].iloc[-1])
-            prev_c = float(df["Close"].iloc[-2])
-            pct_chg = (curr_c - prev_c) / prev_c * 100
-            ma20 = float(df["Close"].rolling(20).mean().iloc[-1])
-            ma60 = float(df["Close"].rolling(60).mean().iloc[-1])
-            rsi_val = float(calculate_rsi(df["Close"], 14).iloc[-1])
+        h60, l60 = float(df["High"].iloc[-60:].max()), float(df["Low"].iloc[-60:].min())
+        swing = h60 - l60
+        fib500 = h60 - swing * 0.5
+        fib618 = h60 - swing * 0.618
+        fib786 = h60 - swing * 0.786
 
-            h60, l60 = float(df["High"].iloc[-60:].max()), float(df["Low"].iloc[-60:].min())
-            swing = h60 - l60
-            fib500 = h60 - swing * 0.5
-            fib618 = h60 - swing * 0.618
-            fib786 = h60 - swing * 0.786
+        pat_tags, _ = detect_instant_patterns(df)
+        pat_str = " ".join(pat_tags) if pat_tags else "—"
 
-            pat_tags, _ = detect_instant_patterns(df)
-            pat_str = " ".join(pat_tags) if pat_tags else "—"
+        if curr_c < fib786:
+            status_tag = "⚠️跌破0.786"
+        elif curr_c < ma60:
+            status_tag = "🔻季線下"
+        elif rsi_val >= 75:
+            status_tag = "🔥短線過熱"
+        elif rsi_val <= 30:
+            status_tag = "🧲超賣區"
+        else:
+            status_tag = "🟢多頭守穩"
 
-            if curr_c < fib786:
-                status_tag = "⚠️跌破0.786"
-            elif curr_c < ma60:
-                status_tag = "🔻季線下"
-            elif rsi_val >= 75:
-                status_tag = "🔥短線過熱"
-            elif rsi_val <= 30:
-                status_tag = "🧲超賣區"
-            else:
-                status_tag = "🟢多頭守穩"
+        rows_out.append({
+            "代號名稱": label_title,
+            "現價": f"{curr_c:.1f} ({pct_chg:+.1f}%)",
+            "即時型態": pat_str,
+            "RSI / 狀態": f"{rsi_val:.0f} / {status_tag}",
+            "月線": f"{ma20:.1f}",
+            "季線": f"{ma60:.1f}",
+            "Fib 0.500": f"{fib500:.1f}",
+            "Fib 0.618": f"{fib618:.1f}",
+            "防守 0.786": f"{fib786:.1f}",
+        })
+        watch_chart_dict[label_title] = (df, label_title)
 
-            rows_out.append({
-                "代號名稱": label_title,
-                "現價": f"{curr_c:.1f} ({pct_chg:+.1f}%)",
-                "即時型態": pat_str,
-                "RSI / 狀態": f"{rsi_val:.0f} / {status_tag}",
-                "月線": f"{ma20:.1f}",
-                "季線": f"{ma60:.1f}",
-                "Fib 0.500": f"{fib500:.1f}",
-                "Fib 0.618": f"{fib618:.1f}",
-                "防守 0.786": f"{fib786:.1f}",
-            })
-            watch_chart_dict[label_title] = (df, label_title)
+    if rows_out:
+        st.dataframe(pd.DataFrame(rows_out), use_container_width=True, hide_index=True)
 
-        if rows_out:
-            st.dataframe(pd.DataFrame(rows_out), use_container_width=True, hide_index=True)
-
-    with col_watch_right:
-        if watch_chart_dict:
-            sel_watch = st.selectbox("📈 選擇自選股預覽五線譜 K 線圖：", list(watch_chart_dict.keys()), key="sel_watch")
-            w_df, w_title = watch_chart_dict[sel_watch]
-            render_candlestick_chart(w_df, w_title)
+    if watch_chart_dict:
+        st.divider()
+        sel_watch = st.selectbox("📈 選擇自選股預覽五線譜 K 線圖：", list(watch_chart_dict.keys()), key="sel_watch")
+        w_df, w_title = watch_chart_dict[sel_watch]
+        render_candlestick_chart(w_df, w_title)
