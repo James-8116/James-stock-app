@@ -43,7 +43,6 @@ def calculate_atr(df, period=14):
     tr = pd.concat([high - low, (high - prev_close).abs(), (low - prev_close).abs()], axis=1).max(axis=1)
     return tr.rolling(period).mean()
 def detect_instant_patterns(df):
-    """即時買進反轉與突破 K 線幾何型態偵測（與 app.py 100% 同步）"""
     if len(df) < 15:
         return [], 0
     o = float(df["Open"].iloc[-1])
@@ -146,7 +145,6 @@ def detect_instant_patterns(df):
 
 
 def detect_sell_signals(df):
-    """頂部賣出轉弱與停利訊號偵測（與 app.py 100% 同步）"""
     if len(df) < 60:
         return []
     o = float(df["Open"].iloc[-1])
@@ -238,7 +236,7 @@ def get_tw_stock_list(token, tech_only=True):
     stock_map = {}
     headers = {"User-Agent": "Mozilla/5.0"}
     try:
-        r_twse = requests.get("https://twse.com.tw", headers=headers, timeout=15)
+        r_twse = requests.get("https://twse.com.tw", headers=headers, timeout=10)
         if r_twse.status_code == 200:
             for item in r_twse.json():
                 code = str(item.get("公司代號", "")).strip()
@@ -252,7 +250,7 @@ def get_tw_stock_list(token, tech_only=True):
         print(f"TWSE OpenAPI Error: {e}")
 
     try:
-        r_tpex = requests.get("https://tpex.org.tw", headers=headers, timeout=15)
+        r_tpex = requests.get("https://tpex.org.tw", headers=headers, timeout=10)
         if r_tpex.status_code == 200:
             for item in r_tpex.json():
                 code = str(item.get("SecuritiesCompanyCode", "")).strip()
@@ -270,7 +268,7 @@ def get_tw_stock_list(token, tech_only=True):
 
     if token:
         try:
-            res = requests.get(FINMIND_URL, params={"dataset": "TaiwanStockInfo", "token": token}, timeout=15).json()
+            res = requests.get(FINMIND_URL, params={"dataset": "TaiwanStockInfo", "token": token}, timeout=12).json()
             if res.get("msg") == "success":
                 df = pd.DataFrame(res["data"])
                 latest_date = pd.to_datetime(df["date"]).max()
@@ -287,8 +285,24 @@ def get_tw_stock_list(token, tech_only=True):
                 for _, r in df.iterrows():
                     suffix = ".TW" if r["type"] == "twse" else ".TWO"
                     stock_map[r["stock_id"] + suffix] = {"id": r["stock_id"], "name": r["stock_name"]}
+                if stock_map:
+                    return stock_map
         except Exception as e:
             print(f"FinMind List Error: {e}")
+
+    # 終極離線保底：內建 twstock 全市場資料庫（0 延遲、永不斷線）
+    try:
+        import twstock
+        for c_id, c_info in twstock.codes.items():
+            if len(c_id) == 4 and c_id.isdigit() and c_info.type == "股票":
+                ind = str(c_info.group or "").strip()
+                if tech_only and ind not in TECH_INDUSTRIES:
+                    continue
+                suffix = ".TW" if c_info.market == "上市" else ".TWO"
+                stock_map[f"{c_id}{suffix}"] = {"id": c_id, "name": c_info.name}
+    except Exception as e:
+        print(f"twstock fallback error: {e}")
+
     return stock_map
 
 
@@ -536,7 +550,6 @@ def main():
         pat_tags, pat_bonus = detect_instant_patterns(df)
         pat_str = " ".join(pat_tags)
 
-        # 引擎 A：V6 強勢突破 + 上升三角形加分 + 抱波段移動停利
         prev_20d_high = float(close.iloc[-21:-1].max())
         box_h, box_l = float(high.iloc[-6:-1].max()), float(low.iloc[-6:-1].min())
         box_range = (box_h - box_l) / box_l if box_l > 0 else 1.0
@@ -564,7 +577,6 @@ def main():
                 "sort_key": pat_bonus + vol_ratio * 10,
             })
 
-        # 引擎 B：黃金分割＋季線共振 + 過月線改守5日線抱波段
         h60, l60 = float(high.iloc[-60:].max()), float(low.iloc[-60:].min())
         swing = h60 - l60
         if swing > 0 and (ma60 > ma60_20d_ago):
@@ -584,7 +596,6 @@ def main():
                     "sort_key": pat_bonus + (100 if is_conf else 0) + (50 - rsi),
                 })
 
-        # 引擎 C：左側超跌低接（同步回測結論：空頭收緊 RSI<=28，過月線改守5日線抱波段）
         if swing > 0:
             fib786 = h60 - swing * 0.786
             near_ma120 = abs(curr_c - ma120) / ma120 <= 0.035 or abs(curr_l - ma120) / ma120 <= 0.035
