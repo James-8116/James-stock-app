@@ -2,7 +2,6 @@ import os
 import time
 import requests
 import streamlit as st
-import streamlit.components.v1 as components
 import yfinance as yf
 import pandas as pd
 import plotly.graph_objects as go
@@ -32,23 +31,6 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
-components.html(
-    """
-    <script>
-    const doc = window.parent.document;
-    const setNumeric = () => {
-        doc.querySelectorAll('input[type="text"], input[type="search"]').forEach(el => {
-            el.setAttribute('inputmode', 'numeric');
-            el.setAttribute('pattern', '[0-9.]*');
-        });
-    };
-    setNumeric();
-    new MutationObserver(setNumeric).observe(doc.body, { childList: true, subtree: true });
-    </script>
-    """,
-    height=0,
-)
-
 try:
     _secret_token = st.secrets.get("FINMIND_TOKEN", "")
 except Exception:
@@ -943,23 +925,37 @@ with tab2:
             st.dataframe(bt_df.sort_values("進場日", ascending=False).head(20), use_container_width=True, hide_index=True)
 with tab3:
     st.subheader("🔔 自選股階梯支撐與頂部賣點監控")
-    st.caption("直接點擊下方表格輸入或增減股票代號，系統將自動偵測買進止跌訊號（▲）與頂部轉弱賣點（▼），並算出反壓目標與支撐防線：")
+    st.caption("直接點擊下方表格輸入股票代號或中文名稱（如 2330、台積電、2303 聯電），系統將自動偵測買賣轉折並繪製五線譜：")
 
     full_stock_map, _ = get_tw_stock_list(FINMIND_TOKEN, tech_only=False)
     code_to_name = {v["id"]: v["name"] for v in full_stock_map.values()}
+    name_to_code = {v["name"]: v["id"] for v in full_stock_map.values()}
 
     edited_df = st.data_editor(
         pd.DataFrame(DEFAULT_HOLDINGS),
         num_rows="dynamic",
         use_container_width=True,
         hide_index=True,
+        column_config={
+            "代號": st.column_config.TextColumn("代號或股名 (例: 2330 或 台積電)")
+        },
     )
     rows_out = []
     watch_chart_dict = {}
     for _, r in edited_df.iterrows():
-        code = str(r.get("代號", "")).strip()
-        if not code:
+        raw_input = str(r.get("代號", "")).strip()
+        if not raw_input:
             continue
+
+        digits_only = "".join(ch for ch in raw_input if ch.isdigit())
+        if len(digits_only) >= 4:
+            code = digits_only[:4]
+        elif raw_input in name_to_code:
+            code = name_to_code[raw_input]
+        else:
+            matched = [cid for cname, cid in name_to_code.items() if raw_input in cname]
+            code = matched[0] if matched else raw_input
+
         df = fetch_single_stock_history(code)
         if df.empty or len(df) < 60:
             continue
