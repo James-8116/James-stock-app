@@ -28,7 +28,7 @@ st.markdown(
     .engine-title { font-size: 1.15rem; font-weight: 700; color: #0F172A; margin-bottom: 4px; }
     .engine-desc { font-size: 0.88rem; color: #475569; margin: 0; }
     div[data-testid="stElementToolbar"] {
-        transform: scale(1.45);
+        transform: scale(1.2);
         transform-origin: bottom right;
         background-color: #FFFFFF !important;
         border: 1px solid #CBD5E1 !important;
