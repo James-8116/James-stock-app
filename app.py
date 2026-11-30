@@ -192,7 +192,7 @@ def detect_instant_patterns(df, strict_chart_filter=False):
 
     return tags, bonus
 def detect_sell_signals(df):
-    if len(df) < 22:
+    if len(df) < 60:
         return []
     o = float(df["Open"].iloc[-1])
     h = float(df["High"].iloc[-1])
@@ -205,6 +205,7 @@ def detect_sell_signals(df):
 
     ma20 = float(df["Close"].rolling(20).mean().iloc[-1])
     ma20_prev = float(df["Close"].rolling(20).mean().iloc[-2])
+    ma60 = float(df["Close"].rolling(60).mean().iloc[-1])
     rsi_sell = float(calculate_rsi(df["Close"], 14).iloc[-1])
     h20 = float(df["High"].iloc[-20:].max())
     near_20d_high = (h >= h20 * 0.995) and (rsi_sell >= 58.0)
@@ -247,7 +248,7 @@ def detect_sell_signals(df):
     if is_shooting_star and not sell_tags:
         sell_tags.append("高檔避雷針")
 
-    if (c_prev >= ma20_prev) and (c < ma20) and (c < o) and (pct_chg <= -2.0):
+    if (c_prev >= ma20_prev) and (c_prev >= ma60 * 0.98) and (c < ma20) and (c < o) and (pct_chg <= -2.0):
         sell_tags.append("破月線轉弱")
 
     return sell_tags
@@ -308,7 +309,7 @@ def render_candlestick_chart(df, title_label):
             curr_l = float(sub["Low"].iloc[idx_in_sub])
             is_true_bottom = any(k in b_tags for k in ("底部止跌", "破底翻"))
             prev_is_bottom = bool(buy_txt and any(k in buy_txt[-1] for k in ("底部止跌", "破底翻")))
-            if gap >= min_gap or idx_in_sub == len(sub) - 1:
+            if gap >= min_gap:
                 buy_x.append(dates_str[idx_in_sub])
                 buy_y.append(curr_l * 0.985)
                 buy_txt.append(" ".join(b_tags))
@@ -323,7 +324,7 @@ def render_candlestick_chart(df, title_label):
             curr_c = float(sub["Close"].iloc[idx_in_sub])
             is_top_reversal = any(k in s_tags for k in ("高檔避雷針", "高檔夜星", "空頭吞噬"))
             is_ma20_break = "破月線轉弱" in s_tags
-            if gap >= min_gap or idx_in_sub == len(sub) - 1:
+            if gap >= min_gap:
                 sell_x.append(dates_str[idx_in_sub])
                 sell_y.append(curr_h * 1.015)
                 sell_txt.append(" ".join(s_tags))
