@@ -27,6 +27,18 @@ st.markdown(
     .engine-card-blue  { border-left-color: #2563EB; }
     .engine-title { font-size: 1.15rem; font-weight: 700; color: #0F172A; margin-bottom: 4px; }
     .engine-desc { font-size: 0.88rem; color: #475569; margin: 0; }
+    div[data-testid="stElementToolbar"] {
+        transform: scale(1.45);
+        transform-origin: bottom right;
+        background-color: #FFFFFF !important;
+        border: 1px solid #CBD5E1 !important;
+        border-radius: 8px !important;
+        box-shadow: 0 2px 6px rgba(15, 23, 42, 0.12) !important;
+        padding: 2px 6px !important;
+    }
+    div[data-testid="stElementToolbar"] button[aria-label*="Delete"] svg {
+        color: #EF4444 !important;
+    }
     </style>
     """,
     unsafe_allow_html=True,
