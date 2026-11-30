@@ -132,15 +132,19 @@ def detect_instant_patterns(df):
 
     o_prev = float(df["Open"].iloc[-2])
     c_prev = float(df["Close"].iloc[-2])
+    o_prev2 = float(df["Open"].iloc[-3])
+    c_prev2 = float(df["Close"].iloc[-3])
     l_prev5 = float(df["Low"].iloc[-6:-1].min())
 
     body = abs(c - o)
     lower_shadow = min(c, o) - l
     upper_shadow = h - max(c, o)
+    pct_chg = (c - c_prev) / c_prev * 100 if c_prev > 0 else 0
 
     tags = []
     bonus = 0
 
+    # 1. 破底翻 / 鎚子線 (Spring / Hammer)
     is_hammer = (lower_shadow >= max(body, c * 0.003) * 1.5) and (upper_shadow <= lower_shadow * 0.4)
     is_spring = (l < l_prev5) and (c > l_prev5) and (c >= o or is_hammer)
     if is_spring:
@@ -150,10 +154,27 @@ def detect_instant_patterns(df):
         tags.append("🔨鎚子止跌")
         bonus += 25
 
+    # 2. 多頭吞噬 (Bullish Engulfing)
     if (c_prev < o_prev) and (c > o) and (o <= c_prev * 1.003) and (c >= o_prev):
         tags.append("🔥多頭吞噬")
         bonus += 35
 
+    # 3. 晨星反轉 (Morning Star)：前日長黑 -> 昨日小實體星線 -> 今日紅K深入前日黑K實體一半以上
+    prev2_body = o_prev2 - c_prev2
+    prev_body = abs(c_prev - o_prev)
+    if (prev2_body > c_prev2 * 0.02) and (prev_body <= prev2_body * 0.45) and (c > o) and (c >= (o_prev2 + c_prev2) / 2):
+        tags.append("🌟晨星反轉")
+        bonus += 35
+
+    # 4. 長紅反攻 / 貫穿線 (Strong Bullish Reversal / Piercing)
+    is_piercing = (c_prev < o_prev) and (c > o) and (o < c_prev) and (c >= (o_prev + c_prev) / 2)
+    is_strong_red = (c > o) and (pct_chg >= 3.5) and (upper_shadow <= body * 0.35)
+    if is_piercing or is_strong_red:
+        if "🔥多頭吞噬" not in tags and "🌟晨星反轉" not in tags:
+            tags.append("⚡長紅反攻")
+            bonus += 30
+
+    # 5. 上升三角形 / 收斂墊高突破 (Ascending Triangle)
     sub12 = df.iloc[-13:-1]
     if len(sub12) >= 10:
         first_half_low = float(sub12["Low"].iloc[:6].min())
@@ -419,6 +440,8 @@ with st.sidebar:
         "⚡ 即時型態加分制（當天收盤確認）：\n"
         "🔨 破底翻 / 鎚子止跌\n"
         "🔥 多頭吞噬\n"
+        "🌟 晨星反轉\n"
+        "⚡ 長紅反攻 / 貫穿線\n"
         "📐 上升三角形收斂突破"
     )
     if not FINMIND_TOKEN:
@@ -437,7 +460,7 @@ if twii:
     if is_bear_market:
         st.error(
             f"🚨 **大盤空頭防守警報**：加權指數目前位於季線（{twii['ma60']:,.0f}）下方！\n"
-            f"* 建議將總持股水位降至 **30% 以下**，已自動將「**🧲 引擎 C：左側超跌急跌低接**」置頂，並優先排序「🔨破底翻 / 🔥多頭吞噬」即時轉折股。"
+            f"* 建議將總持股水位降至 **30% 以下**，已自動將「**🧲 引擎 C：左側超跌急跌低接**」置頂，並優先排序觸發「🔨破底翻 / 🔥多頭吞噬 / ⚡長紅反攻」即時轉折股。"
         )
     else:
         st.success(
@@ -555,7 +578,7 @@ with tab1:
                         "sort_key": pat_bonus + (100 if is_conf else 0) + (50 - rsi)
                     })
 
-            # 引擎 C：左側超跌低接（回測黃金參數 + 破底翻鎚子/多頭吞噬優先置頂）
+            # 引擎 C：左側超跌低接（回測黃金參數 + 即時反轉型態優先置頂）
             if swing > 0:
                 fib786 = h60 - swing * 0.786
                 near_ma120 = abs(curr_c - ma120) / ma120 <= 0.035 or abs(curr_l - ma120) / ma120 <= 0.035
@@ -621,7 +644,7 @@ with tab1:
             render_engine_section(
                 "engine-card-left",
                 f"🧲 引擎 C：左側超跌急跌低接 TOP {top_each}（空頭優先置頂）",
-                "觸及半年線 / 年線 / Fib 0.786 深幅支撐，符合黃金參數（RSI ≤ 30 或月線負乖離 ≤ -10%），若當日出現「🔨破底翻 / 🔥多頭吞噬」自動置頂排序。",
+                "觸及半年線 / 年線 / Fib 0.786 深幅支撐，符合黃金參數（RSI ≤ 30 或月線負乖離 ≤ -10%），當日出現「🔨破底翻 / 🔥多頭吞噬 / 🌟晨星 / ⚡長紅反攻」自動置頂排序。",
                 left_buys,
             )
             render_engine_section(
@@ -652,7 +675,7 @@ with tab1:
             render_engine_section(
                 "engine-card-left",
                 f"🧲 引擎 C：左側超跌急跌低接 TOP {top_each}",
-                "觸及半年線 / 年線 / Fib 0.786 深幅支撐，符合黃金參數（RSI ≤ 30 或月線負乖離 ≤ -10%），若當日出現「🔨破底翻 / 🔥多頭吞噬」自動置頂排序。",
+                "觸及半年線 / 年線 / Fib 0.786 深幅支撐，符合黃金參數（RSI ≤ 30 或月線負乖離 ≤ -10%），當日出現「🔨破底翻 / 🔥多頭吞噬 / 🌟晨星 / ⚡長紅反攻」自動置頂排序。",
                 left_buys,
             )
 
@@ -673,7 +696,7 @@ with tab2:
     st.caption("回測標的池：40 檔台股具代表性上市櫃電子權值與中小型成長股｜已扣除台股來回手續費與證交稅共 0.585%")
 
     bc1, bc2, bc3 = st.columns(3)
-    bt_mode = bc1.selectbox("策略參數模式", ["黃金定案版 (半年線/年線/Fib786)", "黃金版＋即時反轉型態(破底翻/吞噬)", "保守版 (僅限年線240MA＋量縮)"])
+    bt_mode = bc1.selectbox("策略參數模式", ["黃金定案版 (半年線/年線/Fib786)", "黃金版＋即時反轉型態(破底翻/吞噬/長紅)", "保守版 (僅限年線240MA＋量縮)"])
     bt_rsi = bc2.slider("RSI 超賣門檻 (≤)", 20, 45, 30 if "黃金" in bt_mode else 32)
     bt_bias = bc3.slider("月線負乖離門檻 (%)", 4.0, 15.0, 10.0, 0.5)
 
@@ -746,10 +769,12 @@ with tab2:
                         body = abs(c - o_val)
                         lower_sh = min(c, o_val) - l_val
                         upper_sh = h_val - max(c, o_val)
+                        pct_c = (c - close[i - 1]) / close[i - 1] * 100 if close[i - 1] > 0 else 0
                         is_ham = (lower_sh >= max(body, c * 0.003) * 1.5) and (upper_sh <= lower_sh * 0.4)
                         is_spr = (l_val < low[i - 5:i].min()) and (c > low[i - 5:i].min())
                         is_eng = (close[i - 1] < open_p[i - 1]) and (c > o_val) and (o_val <= close[i - 1] * 1.003) and (c >= open_p[i - 1])
-                        pattern_ok = is_ham or is_spr or is_eng
+                        is_red = (c > o_val) and (pct_c >= 3.5) and (upper_sh <= body * 0.35)
+                        pattern_ok = is_ham or is_spr or is_eng or is_red
 
                     if support_ok and oversold_ok and stab_ok and vol_ok and pattern_ok:
                         entry_price = c
