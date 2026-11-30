@@ -130,12 +130,15 @@ def detect_instant_patterns(df, strict_chart_filter=False):
     upper_shadow = h - max(c, o)
     pct_chg = (c - c_prev) / c_prev * 100 if c_prev > 0 else 0.0
 
+    close_s = df["Close"]
+    ma240_val = float(close_s.rolling(240).mean().iloc[-1]) if len(df) >= 240 else None
+    reclaim_ma240 = (ma240_val is not None and not pd.isna(ma240_val)) and (c > ma240_val and c_prev <= ma240_val and c > o)
+
     if strict_chart_filter and len(df) >= 60:
-        close_s = df["Close"]
         ma20 = float(close_s.rolling(20).mean().iloc[-1])
         ma60 = float(close_s.rolling(60).mean().iloc[-1])
         ma120 = float(close_s.rolling(120).mean().iloc[-1]) if len(df) >= 120 else ma60
-        ma240 = float(close_s.rolling(240).mean().iloc[-1]) if len(df) >= 240 else ma120
+        ma240 = ma240_val if (ma240_val is not None and not pd.isna(ma240_val)) else ma120
         rsi_val = float(calculate_rsi(close_s, 14).iloc[-1])
         ma20_bias = (c - ma20) / ma20 if ma20 > 0 else 0.0
         ma60_bias = (c - ma60) / ma60 if ma60 > 0 else 0.0
@@ -146,15 +149,13 @@ def detect_instant_patterns(df, strict_chart_filter=False):
         fib786 = h60 - swing * 0.786
 
         if c < ma60:
-            l20 = float(df["Low"].iloc[-20:].min())
-            recent_5d_low = float(df["Low"].iloc[-5:].min())
-            is_oversold = (rsi_val <= 42.0) or (ma20_bias <= -0.055)
+            is_deep_oversold = (rsi_val <= 34.0) or (ma20_bias <= -0.085)
             near_deep_support = (
-                abs(recent_5d_low - ma240) / ma240 <= 0.055
-                or abs(recent_5d_low - fib786) / fib786 <= 0.050
-                or recent_5d_low <= l20 * 1.015
+                abs(l - ma240) / ma240 <= 0.045
+                or abs(l - fib786) / fib786 <= 0.035
+                or reclaim_ma240
             )
-            if not (is_oversold and near_deep_support):
+            if not (is_deep_oversold and near_deep_support):
                 return [], 0
         else:
             if c < ma20 * 0.99 or rsi_val > 66.0 or ma60_bias > 0.10:
@@ -193,7 +194,7 @@ def detect_instant_patterns(df, strict_chart_filter=False):
 
     prev_black_body = o_prev - c_prev
     is_piercing = (c_prev < o_prev) and (c > o) and (c >= c_prev + prev_black_body * 0.5) and (pct_chg >= 2.5)
-    is_strong_rebound_k = (c > o) and (pct_chg >= 3.5) and (upper_shadow <= body * 0.35)
+    is_strong_rebound_k = ((c > o) and (pct_chg >= 3.5) and (upper_shadow <= body * 0.35)) or reclaim_ma240
     if (is_piercing or is_strong_rebound_k) and not is_engulfing and not is_morning_star:
         tags.append("長紅反攻")
         bonus += 30
@@ -228,7 +229,7 @@ def detect_sell_signals(df):
     ma20_prev = float(df["Close"].rolling(20).mean().iloc[-2])
     rsi_sell = float(calculate_rsi(df["Close"], 14).iloc[-1])
     h20 = float(df["High"].iloc[-20:].max())
-    near_20d_high = (h >= h20 * 0.990) and (rsi_sell >= 62.0)
+    near_20d_high = (h >= h20 * 0.995) and (rsi_sell >= 58.0)
 
     body = abs(c - o)
     upper_shadow = h - max(c, o)
@@ -322,12 +323,12 @@ def render_candlestick_chart(df, title_label):
         if b_tags and (idx_in_sub == len(sub) - 1 or not buy_x or idx_in_sub - dates_str.index(buy_x[-1]) >= 5):
             buy_x.append(dates_str[idx_in_sub])
             buy_y.append(float(sub["Low"].iloc[idx_in_sub]) * 0.985)
-            buy_txt.append(b_tags)
+            buy_txt.append(b_tags[0])
 
         if s_tags and (idx_in_sub == len(sub) - 1 or not sell_x or idx_in_sub - dates_str.index(sell_x[-1]) >= 5):
             sell_x.append(dates_str[idx_in_sub])
             sell_y.append(float(sub["High"].iloc[idx_in_sub]) * 1.015)
-            sell_txt.append(s_tags)
+            sell_txt.append(s_tags[0])
 
     if buy_x:
         fig.add_trace(
