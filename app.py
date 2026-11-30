@@ -433,7 +433,7 @@ def get_tw_stock_list(token, tech_only=True):
     headers = {"User-Agent": "Mozilla/5.0"}
 
     try:
-        r_twse = requests.get("https://twse.com.tw", headers=headers, timeout=12)
+        r_twse = requests.get("https://twse.com.tw", headers=headers, timeout=8)
         if r_twse.status_code == 200:
             for item in r_twse.json():
                 code = str(item.get("公司代號", "")).strip()
@@ -447,7 +447,7 @@ def get_tw_stock_list(token, tech_only=True):
         pass
 
     try:
-        r_tpex = requests.get("https://tpex.org.tw", headers=headers, timeout=12)
+        r_tpex = requests.get("https://tpex.org.tw", headers=headers, timeout=8)
         if r_tpex.status_code == 200:
             for item in r_tpex.json():
                 code = str(item.get("SecuritiesCompanyCode", "")).strip()
@@ -467,7 +467,7 @@ def get_tw_stock_list(token, tech_only=True):
 
     if token:
         try:
-            res = requests.get(FINMIND_URL, params={"dataset": "TaiwanStockInfo", "token": token}, timeout=15).json()
+            res = requests.get(FINMIND_URL, params={"dataset": "TaiwanStockInfo", "token": token}, timeout=10).json()
             if res.get("msg") == "success" and res.get("data"):
                 df = pd.DataFrame(res["data"])
                 latest_date = pd.to_datetime(df["date"]).max()
@@ -492,6 +492,22 @@ def get_tw_stock_list(token, tech_only=True):
                     return stock_map, "FinMind 備援接口"
         except Exception:
             pass
+
+    try:
+        import twstock
+        for c_id, c_info in twstock.codes.items():
+            if len(c_id) == 4 and c_id.isdigit() and c_info.type == "股票":
+                ind = str(c_info.group or "").strip()
+                if tech_only and ind not in TECH_INDUSTRIES:
+                    continue
+                suffix = ".TW" if c_info.market == "上市" else ".TWO"
+                stock_map[f"{c_id}{suffix}"] = {"id": c_id, "name": c_info.name, "industry": ind}
+        if stock_map:
+            st.session_state[cache_key] = stock_map
+            st.session_state[f"{cache_key}_src"] = "內建 twstock 離線資料庫"
+            return stock_map, "內建 twstock 離線資料庫"
+    except Exception:
+        pass
 
     return {}, "連線異常"
 @st.cache_data(ttl=3600)
@@ -588,7 +604,6 @@ def run_three_engine_backtest(engine_choice, exit_mode, rsi_thresh, bias_thresh,
             ma60_bias = (curr_c - m60) / m60
             triggered_engine = None
 
-            # 1. 引擎 A：V6 強勢突破
             if "引擎 A" in engine_choice or "三引擎全天候" in engine_choice:
                 prev_20d_high = float(close.iloc[i - 20:i].max())
                 box_range = (float(high.iloc[i - 5:i].max()) - float(low.iloc[i - 5:i].min())) / max(float(low.iloc[i - 5:i].min()), 1e-6)
@@ -606,7 +621,6 @@ def run_three_engine_backtest(engine_choice, exit_mode, rsi_thresh, bias_thresh,
                 ):
                     triggered_engine = "🚀引擎A突破"
 
-            # 2. 引擎 B：黃金分割＋季線共振
             if not triggered_engine and ("引擎 B" in engine_choice or "三引擎全天候" in engine_choice):
                 fib500, fib618 = float(h60.iloc[i]) - swing * 0.500, float(h60.iloc[i]) - swing * 0.618
                 hit_fib = fib618 if (abs(curr_c - fib618) / fib618 <= 0.025 or abs(curr_l - fib618) / fib618 <= 0.025) else (
@@ -614,7 +628,6 @@ def run_three_engine_backtest(engine_choice, exit_mode, rsi_thresh, bias_thresh,
                 if hit_fib and (m60 > m60_20d) and (r_val <= 44) and (r_val >= prev_r - 1.0):
                     triggered_engine = "📉引擎B共振"
 
-            # 3. 引擎 C：左側超跌低接（套用空頭自動收緊 RSI 保護）
             if not triggered_engine and ("引擎 C" in engine_choice or "三引擎全天候" in engine_choice):
                 fib786 = float(h60.iloc[i]) - swing * 0.786
                 near_sup = (
@@ -849,7 +862,6 @@ with tab1:
                         "_df": df, "_label": label
                     })
 
-            # 引擎 C：套用回測結論（空頭自動收緊 RSI<=28，並採用過月線改守5日線之抱波段停利目標）
             if swing > 0:
                 fib786 = h60 - swing * 0.786
                 near_ma120 = abs(curr_c - ma120) / ma120 <= 0.035 or abs(curr_l - ma120) / ma120 <= 0.035
