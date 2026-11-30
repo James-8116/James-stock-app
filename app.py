@@ -115,26 +115,30 @@ def detect_instant_patterns(df, strict_chart_filter=False):
     below_ma240_stabilize = has_ma240 and (l < ma240_val * 0.985) and (c > o) and (l >= l_prev * 0.995)
     reclaim_ma240 = has_ma240 and (float(df["Low"].iloc[-3:].min()) < ma240_val) and (c > ma240_val * 1.005) and (c > o)
 
-    if strict_chart_filter and len(df) >= 60:
+    base_breakout = False
+    if len(df) >= 60:
         ma20 = float(close_s.rolling(20).mean().iloc[-1])
         ma60 = float(close_s.rolling(60).mean().iloc[-1])
         rsi_val = float(calculate_rsi(close_s, 14).iloc[-1])
         ma20_bias = (c - ma20) / ma20 if ma20 > 0 else 0.0
         ma60_bias = (c - ma60) / ma60 if ma60 > 0 else 0.0
 
-        sub60 = df.iloc[-60:]
-        h60, l60 = float(sub60["High"].max()), float(sub60["Low"].min())
-        swing = h60 - l60
-        fib786 = h60 - swing * 0.786
+        base_breakout = (c_prev < ma60) and (c > ma20) and (c > ma60) and (c > o) and (pct_chg >= 3.0) and (rsi_val <= 66.0)
 
-        if c < ma60:
-            is_deep_oversold = (rsi_val <= 34.0) or (ma20_bias <= -0.085)
-            near_deep_support = below_ma240_stabilize or reclaim_ma240 or (abs(l - fib786) / fib786 <= 0.025)
-            if not (is_deep_oversold and near_deep_support):
-                return [], 0
-        else:
-            if c < ma20 * 0.99 or rsi_val > 66.0 or ma60_bias > 0.10:
-                return [], 0
+        if strict_chart_filter:
+            sub60 = df.iloc[-60:]
+            h60, l60 = float(sub60["High"].max()), float(sub60["Low"].min())
+            swing = h60 - l60
+            fib786 = h60 - swing * 0.786
+
+            if c < ma60:
+                is_deep_oversold = (rsi_val <= 34.0) or (ma20_bias <= -0.085)
+                near_deep_support = below_ma240_stabilize or reclaim_ma240 or (abs(l - fib786) / fib786 <= 0.025)
+                if not (is_deep_oversold and near_deep_support):
+                    return [], 0
+            else:
+                if not base_breakout and (c < ma20 * 0.99 or rsi_val > 66.0 or ma60_bias > 0.10):
+                    return [], 0
 
     tags = []
     bonus = 0
@@ -167,10 +171,14 @@ def detect_instant_patterns(df, strict_chart_filter=False):
         tags.append("晨星反轉")
         bonus += 35
 
+    if base_breakout:
+        tags.append("築底突破")
+        bonus += 40
+
     prev_black_body = o_prev - c_prev
     is_piercing = (c_prev < o_prev) and (c > o) and (c >= c_prev + prev_black_body * 0.5) and (pct_chg >= 2.5)
     is_strong_rebound_k = ((c > o) and (pct_chg >= 3.5) and (upper_shadow <= body * 0.35)) or reclaim_ma240
-    if (is_piercing or is_strong_rebound_k) and not is_engulfing and not is_morning_star:
+    if (is_piercing or is_strong_rebound_k) and not is_engulfing and not is_morning_star and not base_breakout:
         tags.append("長紅反攻")
         bonus += 30
 
@@ -553,7 +561,7 @@ def run_left_side_backtest(mode, rsi_thresh, bias_thresh, tp_pct, sl_pct, max_ho
             is_stabilizing = (curr_c >= prev_l) or (curr_c > curr_o) or ((min(curr_c, curr_o) - curr_l) > abs(curr_c - curr_o) * 0.8)
 
             pat_tags, _ = detect_instant_patterns(df.iloc[max(0, i - 15):i + 1])
-            has_reversal_pat = any(k in "".join(pat_tags) for k in ("破底翻", "鎚子", "吞噬", "晨星", "長紅反攻", "底部止跌"))
+            has_reversal_pat = any(k in "".join(pat_tags) for k in ("破底翻", "鎚子", "吞噬", "晨星", "長紅反攻", "底部止跌", "築底突破"))
 
             if "保守版" in mode:
                 vol_shrink = v_val < v_ma5 * 0.85 if v_ma5 > 0 else True
@@ -896,7 +904,7 @@ with tab2:
         "策略參數模式",
         [
             "黃金定案版 (RSI≤30 / 負乖離10% / 停損4.5%)",
-            "黃金版＋即時反轉型態 (破底翻/吞噬/晨星/長紅反攻/底部止跌)",
+            "黃金版＋即時反轉型態 (破底翻/吞噬/晨星/長紅反攻/底部止跌/築底突破)",
             "保守版 (僅限年線 240MA ＋ 量縮止穩)"
         ],
     )
