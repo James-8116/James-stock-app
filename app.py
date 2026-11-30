@@ -958,7 +958,7 @@ with tab2:
             st.dataframe(bt_df.sort_values("進場日", ascending=False).head(20), use_container_width=True, hide_index=True)
 with tab3:
     st.subheader("🔔 自選股階梯支撐與頂部賣點監控")
-    st.caption("直接點擊下方表格輸入代號或中文名稱（如 2330、台亞、4720 德淵），新增後將自動記憶在網址列，重整網頁也不會消失：")
+    st.caption("直接在下方表格「代號名稱」欄位新增（點最下方空白列）、修改或勾選左側方框刪除（支援輸入 2330、台亞、4720 德淵）：")
 
     full_stock_map, _ = get_tw_stock_list(FINMIND_TOKEN, tech_only=False)
     code_to_name = {v["id"]: v["name"] for v in full_stock_map.values()}
@@ -973,57 +973,45 @@ with tab3:
     except Exception:
         pass
 
-    saved_watch = st.query_params.get("watch", "")
-    init_rows = [{"代號": x.strip()} for x in saved_watch.split(",") if x.strip()] if saved_watch else DEFAULT_HOLDINGS
+    def parse_stock_code(raw_text):
+        raw_input = str(raw_text or "").strip()
+        if not raw_input:
+            return "", ""
+        digits_only = "".join(ch for ch in raw_input if ch.isdigit())
+        chinese_only = "".join(ch for ch in raw_input if "\u4e00" <= ch <= "\u9fff")
+        if len(digits_only) >= 4:
+            return digits_only[:4], chinese_only
+        if raw_input in name_to_code:
+            return name_to_code[raw_input], chinese_only
+        if chinese_only and chinese_only in name_to_code:
+            return name_to_code[chinese_only], chinese_only
+        query_key = chinese_only if chinese_only else raw_input
+        matched = [cid for cname, cid in name_to_code.items() if query_key in cname]
+        return next(iter(matched), raw_input), chinese_only
 
-    edited_df = st.data_editor(
-        pd.DataFrame(init_rows),
-        num_rows="dynamic",
-        use_container_width=True,
-        hide_index=True,
-        column_config={
-            "代號": st.column_config.TextColumn("輸入代號或股名 (例: 2330 或 台亞)")
-        },
-    )
-    curr_watch = ",".join(str(x).strip() for x in edited_df["代號"].dropna() if str(x).strip())
-    if curr_watch and curr_watch != saved_watch:
-        st.query_params["watch"] = curr_watch
+    if "watch_codes" not in st.session_state:
+        saved_watch = st.query_params.get("watch", "")
+        raw_list = [x.strip() for x in saved_watch.split(",") if x.strip()] if saved_watch else [d["代號"] for d in DEFAULT_HOLDINGS]
+        st.session_state["watch_codes"] = [parse_stock_code(x)[0] for x in raw_list if parse_stock_code(x)[0]]
 
     rows_out = []
     watch_chart_dict = {}
-    for _, r in edited_df.iterrows():
-        raw_input = str(r.get("代號", "")).strip()
-        if not raw_input:
-            continue
+    valid_codes = []
 
-        digits_only = "".join(ch for ch in raw_input if ch.isdigit())
-        chinese_only = "".join(ch for ch in raw_input if "\u4e00" <= ch <= "\u9fff")
-
-        if len(digits_only) >= 4:
-            code = digits_only[:4]
-        elif raw_input in name_to_code:
-            code = name_to_code[raw_input]
-        elif chinese_only and chinese_only in name_to_code:
-            code = name_to_code[chinese_only]
-        else:
-            query_key = chinese_only if chinese_only else raw_input
-            matched = [cid for cname, cid in name_to_code.items() if query_key in cname]
-            code = next(iter(matched), raw_input)
-
+    for code in st.session_state["watch_codes"]:
         df = fetch_single_stock_history(code)
         if df.empty or len(df) < 60:
-            st.warning(f"⚠️ 找不到「{raw_input}」的歷史報價，請確認輸入的代號或中文股名是否正確。")
             continue
+        valid_codes.append(code)
 
         stock_name = code_to_name.get(code, "")
         if not stock_name:
             stock_name = resolve_tw_stock_name(code)
             if stock_name:
                 code_to_name[code] = stock_name
-        if not stock_name and chinese_only:
-            stock_name = chinese_only
 
         label_title = f"{code} {stock_name}".strip()
+
         curr_c = float(df["Close"].iloc[-1])
         prev_c = float(df["Close"].iloc[-2])
         pct_chg = (curr_c - prev_c) / prev_c * 100
@@ -1071,8 +1059,53 @@ with tab3:
         })
         watch_chart_dict[label_title] = (df, label_title)
 
-    if rows_out:
-        st.dataframe(pd.DataFrame(rows_out), use_container_width=True, hide_index=True)
+    base_df = pd.DataFrame(rows_out) if rows_out else pd.DataFrame(
+        columns=["代號名稱", "現價", "買賣訊號", "RSI / 狀態", "反壓賣點目標", "月線", "季線", "Fib 0.618", "防守 0.786"]
+    )
+
+    edited_df = st.data_editor(
+        base_df,
+        num_rows="dynamic",
+        use_container_width=True,
+        hide_index=True,
+        key="unified_watch_editor",
+        column_config={
+            "代號名稱": st.column_config.TextColumn("代號名稱 (可新增/修改/勾選刪除)"),
+            "現價": st.column_config.TextColumn("現價", disabled=True),
+            "買賣訊號": st.column_config.TextColumn("買賣訊號", disabled=True),
+            "RSI / 狀態": st.column_config.TextColumn("RSI / 狀態", disabled=True),
+            "反壓賣點目標": st.column_config.TextColumn("反壓賣點目標", disabled=True),
+            "月線": st.column_config.TextColumn("月線", disabled=True),
+            "季線": st.column_config.TextColumn("季線", disabled=True),
+            "Fib 0.618": st.column_config.TextColumn("Fib 0.618", disabled=True),
+            "防守 0.786": st.column_config.TextColumn("防守 0.786", disabled=True),
+        },
+    )
+
+    new_codes = []
+    for _, r in edited_df.iterrows():
+        raw_val = str(r.get("代號名稱", "") or "").strip()
+        if not raw_val or raw_val == "None":
+            continue
+        parsed_code, ch_hint = parse_stock_code(raw_val)
+        if not parsed_code:
+            continue
+        test_df = fetch_single_stock_history(parsed_code)
+        if test_df.empty or len(test_df) < 60:
+            st.warning(f"⚠️ 找不到「{raw_val}」的歷史報價，請確認輸入的代號或中文股名是否正確。")
+            continue
+        if ch_hint and parsed_code not in code_to_name:
+            code_to_name[parsed_code] = ch_hint
+        if parsed_code not in new_codes:
+            new_codes.append(parsed_code)
+
+    if new_codes != valid_codes:
+        st.session_state["watch_codes"] = new_codes
+        if new_codes:
+            st.query_params["watch"] = ",".join(new_codes)
+        elif "watch" in st.query_params:
+            del st.query_params["watch"]
+        st.rerun()
 
     if watch_chart_dict:
         st.divider()
