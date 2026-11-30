@@ -58,6 +58,23 @@ BACKTEST_UNIVERSE = [
     "3533.TW", "2383.TW", "6239.TW", "2449.TW", "3044.TW", "2368.TW", "2356.TW", "2324.TW",
     "8046.TW", "3189.TW", "2353.TW", "2377.TW", "5483.TWO", "6488.TWO", "3105.TWO", "8299.TWO"
 ]
+
+
+@st.cache_data(ttl=86400)
+def resolve_tw_stock_name(code):
+    for suffix in (".TW", ".TWO"):
+        try:
+            url = f"https://yahoo.com{code}{suffix}?range=1d&interval=1d"
+            r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=5).json()
+            res_list = r.get("chart", {}).get("result") or []
+            if res_list:
+                meta = res_list[0].get("meta", {})
+                s_name = str(meta.get("shortName") or meta.get("longName") or "").strip()
+                if s_name and s_name != f"{code}{suffix}":
+                    return s_name
+        except Exception:
+            pass
+    return ""
 def calculate_rsi(series, period=14):
     delta = series.diff()
     gain, loss = delta.clip(lower=0), -delta.clip(upper=0)
@@ -925,11 +942,20 @@ with tab2:
             st.dataframe(bt_df.sort_values("進場日", ascending=False).head(20), use_container_width=True, hide_index=True)
 with tab3:
     st.subheader("🔔 自選股階梯支撐與頂部賣點監控")
-    st.caption("直接點擊下方表格輸入股票代號或中文名稱（如 2330、台積電、2303 聯電），系統將自動偵測買賣轉折並繪製五線譜：")
+    st.caption("直接點擊下方表格輸入代號或中文名稱（如 2330、台亞、2303 聯電），系統將自動補全「代號＋股名」並繪製五線譜：")
 
     full_stock_map, _ = get_tw_stock_list(FINMIND_TOKEN, tech_only=False)
     code_to_name = {v["id"]: v["name"] for v in full_stock_map.values()}
     name_to_code = {v["name"]: v["id"] for v in full_stock_map.values()}
+
+    try:
+        import twstock
+        for c_id, c_info in twstock.codes.items():
+            if len(c_id) == 4 and c_id.isdigit() and c_info.type in ("股票", "ETF"):
+                code_to_name.setdefault(c_id, c_info.name)
+                name_to_code.setdefault(c_info.name, c_id)
+    except Exception:
+        pass
 
     edited_df = st.data_editor(
         pd.DataFrame(DEFAULT_HOLDINGS),
@@ -937,7 +963,7 @@ with tab3:
         use_container_width=True,
         hide_index=True,
         column_config={
-            "代號": st.column_config.TextColumn("代號或股名 (例: 2330 或 台積電)")
+            "代號": st.column_config.TextColumn("輸入代號或股名 (例: 2330 或 台亞)")
         },
     )
     rows_out = []
@@ -948,21 +974,33 @@ with tab3:
             continue
 
         digits_only = "".join(ch for ch in raw_input if ch.isdigit())
+        chinese_only = "".join(ch for ch in raw_input if "\u4e00" <= ch <= "\u9fff")
+
         if len(digits_only) >= 4:
             code = digits_only[:4]
         elif raw_input in name_to_code:
             code = name_to_code[raw_input]
+        elif chinese_only and chinese_only in name_to_code:
+            code = name_to_code[chinese_only]
         else:
-            matched = [cid for cname, cid in name_to_code.items() if raw_input in cname]
-            code = matched[0] if matched else raw_input
+            query_key = chinese_only if chinese_only else raw_input
+            matched = [cid for cname, cid in name_to_code.items() if query_key in cname]
+            code = next(iter(matched), raw_input)
 
         df = fetch_single_stock_history(code)
         if df.empty or len(df) < 60:
+            st.warning(f"⚠️ 找不到「{raw_input}」的歷史報價，請確認輸入的代號或中文股名是否正確。")
             continue
 
         stock_name = code_to_name.get(code, "")
-        label_title = f"{code} {stock_name}".strip()
+        if not stock_name:
+            stock_name = resolve_tw_stock_name(code)
+            if stock_name:
+                code_to_name[code] = stock_name
+        if not stock_name and chinese_only:
+            stock_name = chinese_only
 
+        label_title = f"{code} {stock_name}".strip()
         curr_c = float(df["Close"].iloc[-1])
         prev_c = float(df["Close"].iloc[-2])
         pct_chg = (curr_c - prev_c) / prev_c * 100
