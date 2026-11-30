@@ -143,22 +143,20 @@ def detect_instant_patterns(df, strict_chart_filter=False):
         sub60 = df.iloc[-60:]
         h60, l60 = float(sub60["High"].max()), float(sub60["Low"].min())
         swing = h60 - l60
-        fib618 = h60 - swing * 0.618
         fib786 = h60 - swing * 0.786
 
         if c < ma60:
-            is_oversold = (rsi_val <= 33.0) or (ma20_bias <= -0.08)
-            near_support = (
-                abs(l - ma120) / ma120 <= 0.035
-                or abs(l - ma240) / ma240 <= 0.035
-                or abs(l - fib618) / fib618 <= 0.025
-                or abs(l - fib786) / fib786 <= 0.030
-                or l <= l60 * 1.02
+            is_oversold = (rsi_val <= 38.0) or (ma20_bias <= -0.065)
+            l20 = float(df["Low"].iloc[-20:].min())
+            near_deep_support = (
+                abs(l - ma240) / ma240 <= 0.045
+                or abs(l - fib786) / fib786 <= 0.040
+                or l <= l20 * 1.015
             )
-            if not (is_oversold and near_support):
+            if not (is_oversold and near_deep_support):
                 return [], 0
         else:
-            if c < ma20 * 0.99 or rsi_val > 68.0 or ma60_bias > 0.12:
+            if c < ma20 * 0.99 or rsi_val > 66.0 or ma60_bias > 0.10:
                 return [], 0
 
     tags = []
@@ -227,8 +225,9 @@ def detect_sell_signals(df):
 
     ma20 = float(df["Close"].rolling(20).mean().iloc[-1])
     ma20_prev = float(df["Close"].rolling(20).mean().iloc[-2])
+    rsi_sell = float(calculate_rsi(df["Close"], 14).iloc[-1])
     h20 = float(df["High"].iloc[-20:].max())
-    near_20d_high = h >= h20 * 0.97 or float(df["High"].iloc[-3:].max()) >= h20 * 0.985
+    near_20d_high = (h >= h20 * 0.985) and (rsi_sell >= 66.0)
 
     body = abs(c - o)
     upper_shadow = h - max(c, o)
@@ -338,8 +337,8 @@ def render_candlestick_chart(df, title_label):
                 name="買點/止跌訊號",
                 text=buy_txt,
                 textposition="bottom center",
-                textfont=dict(color="#D97706", size=11),
-                marker=dict(symbol="triangle-up", size=11, color="#D97706"),
+                textfont=dict(color="#DC2626", size=11),
+                marker=dict(symbol="triangle-up", size=12, color="#EF4444"),
             )
         )
 
@@ -353,7 +352,7 @@ def render_candlestick_chart(df, title_label):
                 text=sell_txt,
                 textposition="top center",
                 textfont=dict(color="#15803D", size=11),
-                marker=dict(symbol="triangle-down", size=11, color="#16A34A"),
+                marker=dict(symbol="triangle-down", size=12, color="#16A34A"),
             )
         )
 
