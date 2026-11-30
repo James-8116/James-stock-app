@@ -353,9 +353,11 @@ with st.sidebar:
     req_inst = st.checkbox("🏦 強制近 5 日三大法人買超 > 0", value=is_bear_market)
     top_each = st.slider("每組顯示檔數 (TOP N)", 3, 10, 5)
     st.divider()
-    st.caption("🏆 引擎 C 左側低接已鎖定回測黃金參數：
-RSI ≤ 30 或月線負乖離 ≤ -10%
-硬停損防守 -4.5%")
+    st.caption(
+        "🏆 引擎 C 左側低接已鎖定回測黃金參數：\n"
+        "RSI ≤ 30 或月線負乖離 ≤ -10%\n"
+        "硬停損防守 -4.5%"
+    )
     if not FINMIND_TOKEN:
         FINMIND_TOKEN = st.text_input("輸入 FinMind Token (查法人用)", type="password")
 
@@ -371,8 +373,7 @@ if twii:
 
     if is_bear_market:
         st.error(
-            f"🚨 **大盤空頭防守警報**：加權指數目前位於季線（{twii['ma60']:,.0f}）下方！
-"
+            f"🚨 **大盤空頭防守警報**：加權指數目前位於季線（{twii['ma60']:,.0f}）下方！\n"
             f"* 建議將總持股水位降至 **30% 以下**，已自動將「**🧲 引擎 C：左側超跌急跌低接**」置頂並預設開啟法人買超濾網。"
         )
     else:
