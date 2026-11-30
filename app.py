@@ -26,8 +26,9 @@ components.html(
     height=0,
 )
 
+# 1. 修正 FinMind API 端點網址
 FINMIND_TOKEN = "".join(str(st.secrets.get("FINMIND_TOKEN", os.environ.get("FINMIND_TOKEN", ""))).split())
-FINMIND_URL = "https://api." + "://finmindtrade.com"
+FINMIND_URL = "https://api.finmindtrade.com/api/v4/data"
 TW_TZ = timezone(timedelta(hours=8))
 
 TECH_INDUSTRIES = {
@@ -59,7 +60,7 @@ def calculate_atr(df, period=14):
 @st.cache_data(ttl=55)
 def get_twii_status(lookback_days=60):
     try:
-        df = yf.download("^TWII", period="18mo", progress=False)
+        df = yf.download("^TWII", period="18mo", progress=False, auto_adjust=True)
         if isinstance(df.columns, pd.MultiIndex):
             df.columns = df.columns.get_level_values(0)
         if df.empty or len(df) < 60:
@@ -112,12 +113,12 @@ def get_tw_stock_list(token, tech_only=True):
 def download_market_data(tickers):
     all_dfs = {}
     batch_size = 200
-    bar = st.progress(0, text="下載 1 年日 K 線中...")
+    bar = st.progress(0, text="下載 1 年還原日 K 線中...")
     total = (len(tickers) + batch_size - 1) // batch_size
     for idx, i in enumerate(range(0, len(tickers), batch_size)):
         batch = tickers[i:i + batch_size]
         try:
-            data = yf.download(batch, period="1y", group_by="ticker", progress=False, threads=True)
+            data = yf.download(batch, period="1y", group_by="ticker", progress=False, threads=True, auto_adjust=True)
             for t in batch:
                 if t in data.columns.get_level_values(0):
                     df = data[t].dropna(subset=["Close", "Volume"])
@@ -129,6 +130,16 @@ def download_market_data(tickers):
         time.sleep(0.15)
     bar.empty()
     return all_dfs
+
+
+@st.cache_data(ttl=300)
+def fetch_single_stock_history(code):
+    df = yf.download(f"{code}.TW", period="6mo", progress=False, auto_adjust=True)
+    if df.empty:
+        df = yf.download(f"{code}.TWO", period="6mo", progress=False, auto_adjust=True)
+    if isinstance(df.columns, pd.MultiIndex):
+        df.columns = df.columns.get_level_values(0)
+    return df
 
 
 def check_inst_buy_5d(stock_id, token):
@@ -146,12 +157,18 @@ def check_inst_buy_5d(stock_id, token):
     except Exception:
         pass
     return 0
+
+
+# 預先抓取大盤狀態以連動風控設定
+twii = get_twii_status(60)
+is_bear_market = bool(twii and twii["close"] < twii["ma60"])
+
 with st.sidebar:
     st.header("🎯 雙引擎選股設定")
     only_tech = st.toggle("💻 鎖定電子 / AI / 半導體族群", value=True)
     min_vol = st.number_input("5日均量下限 (張)", 300, 10000, 1000, 100)
     min_price = st.number_input("最低股價 (元)", 10, 200, 20, 5)
-    req_inst = st.checkbox("🏦 強制近 5 日三大法人買超 > 0", value=False)
+    req_inst = st.checkbox("🏦 強制近 5 日三大法人買超 > 0", value=is_bear_market)
     top_each = st.slider("每組顯示檔數 (TOP N)", 3, 10, 5)
     st.divider()
     if not FINMIND_TOKEN:
@@ -159,13 +176,24 @@ with st.sidebar:
 
 st.title("📊 台股 AI 雙策略選股與監控看板")
 
-twii = get_twii_status(60)
 if twii:
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("🇹🇼 加權指數", f"{twii['close']:,.0f}", f"{twii['diff']:+,.0f} ({twii['pct']:+.2f}%)")
-    c2.metric("🛡️ 季線 (60MA)", f"{twii['ma60']:,.0f}", "多頭順風" if twii["close"] > twii["ma60"] else "空頭防守")
+    c2.metric("🛡️ 季線 (60MA)", f"{twii['ma60']:,.0f}", "多頭順風" if not is_bear_market else "空頭防守",
+              delta_color="normal" if not is_bear_market else "inverse")
     c3.metric("📐 大盤 Fib 0.500", f"{twii['fib500']:,.0f}")
     c4.metric("📐 大盤 Fib 0.618", f"{twii['fib618']:,.0f}")
+
+    if is_bear_market:
+        st.error(
+            f"🚨 **大盤空頭防守警報**：加權指數目前位於季線（{twii['ma60']:,.0f}）下方！\n"
+            f"* 建議將總持股水位降至 **30% 以下**，嚴格執行停損。\n"
+            f"* 突破策略（引擎 A）在空頭環境勝率較低，已為您自動預設勾選「強制近 5 日法人買超」以提高安全邊際。"
+        )
+    else:
+        st.success(
+            f"🟢 **大盤多頭順風環境**：加權指數穩站季線（{twii['ma60']:,.0f}）之上，雙策略可正常運作，依紀律分批布局。"
+        )
 
 tab1, tab2 = st.tabs(["🚀 雙引擎選股 TOP 10 (V6突破 ＋ 黃金分割共振)", "🔔 自選股階梯支撐監控"])
 
@@ -182,6 +210,10 @@ with tab1:
 
     if run_scan or force_refresh or "dual_cached" in st.session_state:
         stock_map = get_tw_stock_list(FINMIND_TOKEN, tech_only=only_tech)
+        if not stock_map:
+            st.error("❌ 無法取得台股清單，請檢查 FinMind Token 是否正確或額度是否已滿。")
+            st.stop()
+
         market_data = download_market_data(list(stock_map.keys()))
         st.session_state["dual_cached"] = True
 
@@ -203,24 +235,31 @@ with tab1:
             rsi_s = calculate_rsi(close, 14)
             rsi, prev_rsi = float(rsi_s.iloc[-1]), float(rsi_s.iloc[-2])
             curr_atr = float(calculate_atr(df, 14).iloc[-1])
-            if pd.isna(curr_atr) or ma60_20d_ago <= 0:
+            if pd.isna(curr_atr) or ma60_20d_ago <= 0 or ma60 <= 0:
                 continue
 
             c_prev = float(close.iloc[-2])
             curr_o, curr_h, curr_l = float(open_p.iloc[-1]), float(high.iloc[-1]), float(low.iloc[-1])
             pct_chg = (curr_c - c_prev) / c_prev * 100
             vol_ratio = curr_v / vol_ma5 if vol_ma5 > 0 else 1.0
+            ma60_bias = (curr_c - ma60) / ma60
             info = stock_map[t]
 
-            # 引擎 A：V6 突破
+            # 引擎 A：V6 突破（新增季線乖離率 <= 20% 過濾末升段追高）
             prev_20d_high = float(close.iloc[-21:-1].max())
             box_h, box_l = float(high.iloc[-6:-1].max()), float(low.iloc[-6:-1].min())
             box_range = (box_h - box_l) / box_l if box_l > 0 else 1.0
             if (
-                (curr_c > ma20 > ma60 > ma120) and ((ma60 - ma60_20d_ago) / ma60_20d_ago >= 0.025)
-                and (box_range <= 0.085) and (curr_c > prev_20d_high)
-                and (curr_c > curr_o) and ((curr_h - curr_c) <= (curr_c - curr_o) * 0.35)
-                and (2.0 <= pct_chg <= 8.0) and (vol_ratio >= 1.25) and (55 <= rsi <= 73)
+                (curr_c > ma20 > ma60 > ma120)
+                and ((ma60 - ma60_20d_ago) / ma60_20d_ago >= 0.025)
+                and (ma60_bias <= 0.20)
+                and (box_range <= 0.085)
+                and (curr_c > prev_20d_high)
+                and (curr_c > curr_o)
+                and ((curr_h - curr_c) <= (curr_c - curr_o) * 0.35)
+                and (2.0 <= pct_chg <= 8.0)
+                and (vol_ratio >= 1.25)
+                and (55 <= rsi <= 73)
             ):
                 init_stop = max(curr_l * 0.99, curr_c - 1.8 * curr_atr, curr_c * 0.945)
                 trail_ref = max(ma20, curr_c - 2.2 * curr_atr)
@@ -232,10 +271,10 @@ with tab1:
                     "雙重防守": f"{init_stop:.1f}", "sort_key": vol_ratio
                 })
 
-            # 引擎 B：黃金分割＋季線共振低接
+            # 引擎 B：黃金分割＋季線共振低接（新增季線趨勢向上 ma60 > ma60_20d_ago 過濾空頭刀）
             h60, l60 = float(high.iloc[-60:].max()), float(low.iloc[-60:].min())
             swing = h60 - l60
-            if swing > 0:
+            if swing > 0 and (ma60 > ma60_20d_ago):
                 fib500, fib618, fib786 = h60 - swing * 0.500, h60 - swing * 0.618, h60 - swing * 0.786
                 hit_fib = fib618 if (abs(curr_c - fib618)/fib618 <= 0.025 or abs(curr_l - fib618)/fib618 <= 0.025) else (
                           fib500 if (abs(curr_c - fib500)/fib500 <= 0.025 or abs(curr_l - fib500)/fib500 <= 0.025) else None)
@@ -287,13 +326,10 @@ with tab2:
     rows_out = []
     for _, r in edited_df.iterrows():
         code = str(r.get("代號", "")).strip()
+        cost = float(r.get("買進成本") or 0.0)
         if not code:
             continue
-        df = yf.download(f"{code}.TW", period="6mo", progress=False)
-        if df.empty:
-            df = yf.download(f"{code}.TWO", period="6mo", progress=False)
-        if isinstance(df.columns, pd.MultiIndex):
-            df.columns = df.columns.get_level_values(0)
+        df = fetch_single_stock_history(code)
         if df.empty or len(df) < 60:
             continue
         curr_c = float(df["Close"].iloc[-1])
@@ -301,8 +337,10 @@ with tab2:
         ma60 = float(df["Close"].rolling(60).mean().iloc[-1])
         h60, l60 = float(df["High"].iloc[-60:].max()), float(df["Low"].iloc[-60:].min())
         swing = h60 - l60
+        pnl_str = f"{((curr_c - cost) / cost * 100):+.2f}%" if cost > 0 else "—"
         rows_out.append({
-            "代號": code, "現價": f"{curr_c:.1f}", "月線": f"{ma20:.1f}", "季線": f"{ma60:.1f}",
+            "代號": code, "現價": f"{curr_c:.1f}", "未實現損益": pnl_str,
+            "月線": f"{ma20:.1f}", "季線": f"{ma60:.1f}",
             "Fib 0.500": f"{h60 - swing*0.5:.1f}", "Fib 0.618": f"{h60 - swing*0.618:.1f}", "防守 0.786": f"{h60 - swing*0.786:.1f}"
         })
     if rows_out:
