@@ -17,13 +17,10 @@ LINE_USER_ID = "".join(str(
     or os.environ.get("USER_ID")
     or ""
 ).split())
-STREAMLIT_APP_URL = os.environ.get("STREAMLIT_APP_URL", "https://james-stockapp.streamlit.app")
+STREAMLIT_APP_URL = os.environ.get("STREAMLIT_APP_URL", "https://streamlit.app")
+WATCHLIST_RAW = os.environ.get("WATCHLIST", "2330,2303")
 
-# 可透過 GitHub Secrets 設定 WATCHLIST="2330,2303,4977" 監控持股賣點警報
-WATCHLIST_STR = os.environ.get("WATCHLIST", "2330,2303")
-WATCHLIST_CODES = [c.strip() for c in WATCHLIST_STR.split(",") if c.strip()]
-
-FINMIND_URL = "https://api.finmindtrade.com/api/v4/data"
+FINMIND_URL = "https://finmindtrade.com"
 TW_TZ = timezone(timedelta(hours=8))
 
 TECH_INDUSTRIES = {
@@ -48,8 +45,8 @@ def calculate_atr(df, period=14):
     return tr.rolling(period).mean()
 
 
-def detect_instant_patterns(df):
-    """即時買進反轉與突破 K 線幾何型態偵測（與 app.py 100% 同步）"""
+def detect_instant_patterns(df, strict_chart_filter=False):
+    """與 app.py 100% 同步的最終校準版買點型態偵測（含年線下底部止跌與站回年線反攻）"""
     if len(df) < 15:
         return [], 0
     o = float(df["Open"].iloc[-1])
@@ -59,6 +56,7 @@ def detect_instant_patterns(df):
 
     o_prev = float(df["Open"].iloc[-2])
     c_prev = float(df["Close"].iloc[-2])
+    l_prev = float(df["Low"].iloc[-2])
     l_prev5 = float(df["Low"].iloc[-6:-1].min())
 
     body = abs(c - o)
@@ -66,21 +64,49 @@ def detect_instant_patterns(df):
     upper_shadow = h - max(c, o)
     pct_chg = (c - c_prev) / c_prev * 100 if c_prev > 0 else 0.0
 
+    close_s = df["Close"]
+    ma240_val = float(close_s.rolling(240).mean().iloc[-1]) if len(df) >= 240 else None
+    has_ma240 = ma240_val is not None and not pd.isna(ma240_val)
+
+    below_ma240_stabilize = has_ma240 and (l < ma240_val * 0.985) and (c > o) and (l >= l_prev * 0.995)
+    reclaim_ma240 = has_ma240 and (float(df["Low"].iloc[-3:].min()) < ma240_val) and (c > ma240_val * 1.005) and (c > o)
+
+    if strict_chart_filter and len(df) >= 60:
+        ma20 = float(close_s.rolling(20).mean().iloc[-1])
+        ma60 = float(close_s.rolling(60).mean().iloc[-1])
+        rsi_val = float(calculate_rsi(close_s, 14).iloc[-1])
+        ma20_bias = (c - ma20) / ma20 if ma20 > 0 else 0.0
+        ma60_bias = (c - ma60) / ma60 if ma60 > 0 else 0.0
+
+        sub60 = df.iloc[-60:]
+        h60, l60 = float(sub60["High"].max()), float(sub60["Low"].min())
+        swing = h60 - l60
+        fib786 = h60 - swing * 0.786
+
+        if c < ma60:
+            is_deep_oversold = (rsi_val <= 34.0) or (ma20_bias <= -0.085)
+            near_deep_support = below_ma240_stabilize or reclaim_ma240 or (abs(l - fib786) / fib786 <= 0.025)
+            if not (is_deep_oversold and near_deep_support):
+                return [], 0
+        else:
+            if c < ma20 * 0.99 or rsi_val > 66.0 or ma60_bias > 0.10:
+                return [], 0
+
     tags = []
     bonus = 0
 
     is_hammer = (lower_shadow >= max(body, c * 0.003) * 1.5) and (upper_shadow <= lower_shadow * 0.4)
     is_spring = (l < l_prev5) and (c > l_prev5) and (c >= o or is_hammer)
     if is_spring:
-        tags.append("🔨破底翻")
+        tags.append("破底翻")
         bonus += 35
     elif is_hammer:
-        tags.append("🔨鎚子止跌")
+        tags.append("鎚子止跌")
         bonus += 25
 
     is_engulfing = (c_prev < o_prev) and (c > o) and (o <= c_prev * 1.003) and (c >= o_prev)
     if is_engulfing:
-        tags.append("🔥多頭吞噬")
+        tags.append("多頭吞噬")
         bonus += 35
 
     o_prev2 = float(df["Open"].iloc[-3])
@@ -94,14 +120,18 @@ def detect_instant_patterns(df):
         and (c >= (o_prev2 + c_prev2) / 2.0)
     )
     if is_morning_star and not is_engulfing:
-        tags.append("🌟晨星反轉")
+        tags.append("晨星反轉")
         bonus += 35
 
     prev_black_body = o_prev - c_prev
     is_piercing = (c_prev < o_prev) and (c > o) and (c >= c_prev + prev_black_body * 0.5) and (pct_chg >= 2.5)
-    is_strong_rebound_k = (c > o) and (pct_chg >= 3.5) and (upper_shadow <= body * 0.35)
+    is_strong_rebound_k = ((c > o) and (pct_chg >= 3.5) and (upper_shadow <= body * 0.35)) or reclaim_ma240
     if (is_piercing or is_strong_rebound_k) and not is_engulfing and not is_morning_star:
-        tags.append("⚡長紅反攻")
+        tags.append("長紅反攻")
+        bonus += 30
+
+    if not tags and below_ma240_stabilize:
+        tags.append("底部止跌")
         bonus += 30
 
     sub12 = df.iloc[-13:-1]
@@ -113,19 +143,16 @@ def detect_instant_patterns(df):
         flat_top = (high_max - high_min_peak) / high_max <= 0.025 if high_max > 0 else False
         rising_lows = second_half_low > first_half_low * 1.012
         if flat_top and rising_lows and c >= high_max * 0.995:
-            tags.append("📐上升三角")
+            tags.append("上升三角")
             bonus += 30
 
     return tags, bonus
-
-
 def detect_sell_signals(df):
-    """頂部賣出轉弱與停利訊號偵測（與 app.py 100% 同步）"""
+    """與 app.py 100% 同步的頂部轉弱與停利賣點偵測"""
     if len(df) < 22:
         return []
     o = float(df["Open"].iloc[-1])
     h = float(df["High"].iloc[-1])
-    l = float(df["Low"].iloc[-1])
     c = float(df["Close"].iloc[-1])
 
     o_prev = float(df["Open"].iloc[-2])
@@ -133,58 +160,52 @@ def detect_sell_signals(df):
     o_prev2 = float(df["Open"].iloc[-3])
     c_prev2 = float(df["Close"].iloc[-3])
 
-    h20 = float(df["High"].iloc[-21:-1].max())
-    l20 = float(df["Low"].iloc[-21:-1].min())
     ma20 = float(df["Close"].rolling(20).mean().iloc[-1])
     ma20_prev = float(df["Close"].rolling(20).mean().iloc[-2])
-    vol = float(df["Volume"].iloc[-1])
-    vol_ma5 = float(df["Volume"].iloc[-6:-1].mean())
+    rsi_sell = float(calculate_rsi(df["Close"], 14).iloc[-1])
+    h20 = float(df["High"].iloc[-20:].max())
+    near_20d_high = (h >= h20 * 0.995) and (rsi_sell >= 58.0)
 
     body = abs(c - o)
     upper_shadow = h - max(c, o)
-    lower_shadow = min(c, o) - l
-    in_high_zone = (h >= h20 * 0.965) or ((c - l20) / max(h20 - l20, 1e-6) >= 0.75)
+    pct_chg = (c - c_prev) / c_prev * 100 if c_prev > 0 else 0.0
 
     sell_tags = []
 
-    # 1. 高檔夜星反轉 (Evening Star)
     prev2_red_body = c_prev2 - o_prev2
-    prev1_star_body = abs(c_prev - o_prev)
+    prev1_body = abs(c_prev - o_prev)
     is_evening_star = (
-        in_high_zone
-        and (prev2_red_body > c_prev2 * 0.015)
-        and (prev1_star_body <= prev2_red_body * 0.45)
+        near_20d_high
+        and (prev2_red_body > c_prev2 * 0.012)
+        and (prev1_body <= prev2_red_body * 0.5)
         and (c < o)
         and (c <= (o_prev2 + c_prev2) / 2.0)
     )
     if is_evening_star:
-        sell_tags.append("⚠️高檔夜星")
+        sell_tags.append("高檔夜星")
 
-    # 2. 空頭吞噬 (Bearish Engulfing)
     is_bear_engulfing = (
-        in_high_zone
+        near_20d_high
         and (c_prev > o_prev)
         and (c < o)
         and (o >= c_prev * 0.997)
         and (c <= o_prev)
     )
     if is_bear_engulfing and not is_evening_star:
-        sell_tags.append("⚠️空頭吞噬")
+        sell_tags.append("空頭吞噬")
 
-    # 3. 高檔爆量避雷針 (Shooting Star)
     is_shooting_star = (
-        in_high_zone
-        and (upper_shadow >= max(body, c * 0.004) * 1.8)
-        and (upper_shadow > lower_shadow * 2.0)
-        and (vol >= vol_ma5 * 1.15 if vol_ma5 > 0 else True)
+        near_20d_high
+        and (
+            (upper_shadow >= max(body, c * 0.003) * 1.2)
+            or (h >= h20 and c < o)
+        )
     )
-    if is_shooting_star and not is_evening_star and not is_bear_engulfing:
-        sell_tags.append("⚠️高檔避雷針")
+    if is_shooting_star and not sell_tags:
+        sell_tags.append("高檔避雷針")
 
-    # 4. 破月線轉弱停利 (Break below 20MA)
-    is_break_ma20 = (c_prev >= ma20_prev) and (c < ma20 * 0.995) and (c < o)
-    if is_break_ma20:
-        sell_tags.append("⚠️破月線轉弱")
+    if (c_prev >= ma20_prev) and (c < ma20) and (c < o) and (pct_chg <= -2.0):
+        sell_tags.append("破月線轉弱")
 
     return sell_tags
 
@@ -220,7 +241,7 @@ def get_tw_stock_list(token, tech_only=True):
     stock_map = {}
     headers = {"User-Agent": "Mozilla/5.0"}
     try:
-        r_twse = requests.get("https://openapi.twse.com.tw/v1/opendata/t187ap03_L", headers=headers, timeout=15)
+        r_twse = requests.get("https://twse.com.tw", headers=headers, timeout=15)
         if r_twse.status_code == 200:
             for item in r_twse.json():
                 code = str(item.get("公司代號", "")).strip()
@@ -234,7 +255,7 @@ def get_tw_stock_list(token, tech_only=True):
         print(f"TWSE OpenAPI Error: {e}")
 
     try:
-        r_tpex = requests.get("https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O", headers=headers, timeout=15)
+        r_tpex = requests.get("https://tpex.org.tw", headers=headers, timeout=15)
         if r_tpex.status_code == 200:
             for item in r_tpex.json():
                 code = str(item.get("SecuritiesCompanyCode", "")).strip()
@@ -272,8 +293,6 @@ def get_tw_stock_list(token, tech_only=True):
         except Exception as e:
             print(f"FinMind List Error: {e}")
     return stock_map
-
-
 def download_market_data(tickers):
     all_dfs = {}
     batch_size = 200
@@ -309,72 +328,50 @@ def check_inst_buy_5d(stock_id, token):
     return 0
 
 
-def check_watchlist_status(codes, full_stock_map):
-    """檢查自選股清單是否出現頂部賣出轉弱訊號或反轉買點"""
+def check_watchlist_signals(full_stock_map):
+    codes = [c.strip() for c in str(WATCHLIST_RAW).split(",") if c.strip()]
     alerts = []
     for code in codes:
-        df = None
+        df = pd.DataFrame()
         name = code
         for suffix in (".TW", ".TWO"):
-            t = f"{code}{suffix}"
-            if t in full_stock_map:
-                name = f"{code} {full_stock_map[t]['name']}"
-            tmp = yf.download(t, period="6mo", progress=False, auto_adjust=True)
+            ticker = f"{code}{suffix}"
+            if ticker in full_stock_map:
+                name = f"{code} {full_stock_map[ticker]['name']}"
+            tmp = yf.download(ticker, period="14mo", progress=False, auto_adjust=True)
             if isinstance(tmp.columns, pd.MultiIndex):
                 tmp.columns = tmp.columns.get_level_values(0)
             if not tmp.empty and len(tmp) >= 60:
                 df = tmp
                 break
-        if df is None:
+        if df.empty:
             continue
 
         curr_c = float(df["Close"].iloc[-1])
         prev_c = float(df["Close"].iloc[-2])
         pct_chg = (curr_c - prev_c) / prev_c * 100
-        ma20 = float(df["Close"].rolling(20).mean().iloc[-1])
-        ma60 = float(df["Close"].rolling(60).mean().iloc[-1])
-        h60 = float(df["High"].iloc[-60:].max())
-        l60 = float(df["Low"].iloc[-60:].min())
-        fib786 = h60 - (h60 - l60) * 0.786
-
+        buy_tags, _ = detect_instant_patterns(df, strict_chart_filter=True)
         sell_tags = detect_sell_signals(df)
-        buy_tags, _ = detect_instant_patterns(df)
-        sig_list = sell_tags + buy_tags
 
-        if curr_c < fib786:
-            sig_list.append("🚨跌破0.786防線")
-
-        if sig_list:
-            res_target = ma60 if curr_c < ma60 else h60
+        if sell_tags or buy_tags:
+            sig_parts = [f"▼{'/'.join(sell_tags)}"] if sell_tags else []
+            if buy_tags:
+                sig_parts.append(f"▲{'/'.join(buy_tags)}")
             alerts.append({
                 "name": name,
-                "price_str": f"{curr_c:.1f} ({pct_chg:+.1f}%)",
-                "signals": " ".join(sig_list),
-                "is_sell": bool(sell_tags or curr_c < fib786),
-                "ref": f"月線{ma20:.1f} / 反壓{res_target:.1f}",
+                "price": f"{curr_c:.1f} ({pct_chg:+.1f}%)",
+                "sig": " ".join(sig_parts),
+                "is_sell": bool(sell_tags),
             })
     return alerts
 
 
 def build_engine_box(title, accent_color, items):
     rows = [
-        {
-            "type": "text",
-            "text": title,
-            "weight": "bold",
-            "size": "sm",
-            "color": accent_color,
-            "wrap": True,
-        }
+        {"type": "text", "text": title, "weight": "bold", "size": "sm", "color": accent_color, "wrap": True}
     ]
     if not items:
-        rows.append({
-            "type": "text",
-            "text": "今日無符合此策略嚴格條件之標的。",
-            "size": "xs",
-            "color": "#888888",
-            "margin": "sm",
-        })
+        rows.append({"type": "text", "text": "今日無符合此策略嚴格條件之標的。", "size": "xs", "color": "#888888", "margin": "sm"})
     else:
         for item in items:
             inst_str = f"法人{item['net']:+,}張" if FINMIND_TOKEN else ""
@@ -413,66 +410,8 @@ def build_engine_box(title, accent_color, items):
                     },
                 ],
             })
-    return {
-        "type": "box",
-        "layout": "vertical",
-        "margin": "md",
-        "contents": rows,
-    }
-
-
-def build_watchlist_box(alerts):
-    if not alerts:
-        return None
-    rows = [
-        {
-            "type": "text",
-            "text": "🔔 自選股即時買賣轉折警報",
-            "weight": "bold",
-            "size": "sm",
-            "color": "#7C3AED",
-            "wrap": True,
-        }
-    ]
-    for a in alerts:
-        bg = "#FEF2F2" if a["is_sell"] else "#F0FDF4"
-        sig_color = "#DC2626" if a["is_sell"] else "#15803D"
-        rows.append({
-            "type": "box",
-            "layout": "vertical",
-            "margin": "sm",
-            "paddingAll": "8px",
-            "backgroundColor": bg,
-            "cornerRadius": "6px",
-            "contents": [
-                {
-                    "type": "box",
-                    "layout": "horizontal",
-                    "contents": [
-                        {"type": "text", "text": a["name"], "weight": "bold", "size": "sm", "color": "#0F172A", "flex": 6},
-                        {"type": "text", "text": a["price_str"], "size": "xs", "color": "#334155", "align": "end", "flex": 4},
-                    ],
-                },
-                {
-                    "type": "text",
-                    "text": f"訊號：{a['signals']} ｜ {a['ref']}",
-                    "size": "xs",
-                    "weight": "bold",
-                    "color": sig_color,
-                    "margin": "xs",
-                    "wrap": True,
-                },
-            ],
-        })
-    return {
-        "type": "box",
-        "layout": "vertical",
-        "margin": "md",
-        "contents": rows,
-    }
-
-
-def send_line_flex_message(twii, is_bear, breakouts, rebounds, left_buys, watch_alerts):
+    return {"type": "box", "layout": "vertical", "margin": "md", "contents": rows}
+def send_line_flex_message(twii, is_bear, watch_alerts, breakouts, rebounds, left_buys):
     if not LINE_CHANNEL_ACCESS_TOKEN or not LINE_USER_ID:
         print("Missing LINE credentials! Check LINE_CHANNEL_ACCESS_TOKEN and LINE_USER_ID.")
         return
@@ -480,18 +419,10 @@ def send_line_flex_message(twii, is_bear, breakouts, rebounds, left_buys, watch_
     now_tw = datetime.now(TW_TZ).strftime("%Y/%m/%d %H:%M")
     status_badge = "🚨 空頭防守 (季線下)" if is_bear else "🟢 多頭順風 (季線上)"
     header_bg = "#991B1B" if is_bear else "#1E3A8A"
-
     twii_text = f"加權 {twii['close']:,.0f} ({twii['pct']:+.2f}%) ｜ 季線 {twii['ma60']:,.0f}" if twii else "大盤報價讀取中"
 
     body_contents = [
-        {
-            "type": "text",
-            "text": twii_text,
-            "size": "xs",
-            "weight": "bold",
-            "color": "#334155",
-            "wrap": True,
-        },
+        {"type": "text", "text": twii_text, "size": "xs", "weight": "bold", "color": "#334155", "wrap": True},
         {
             "type": "text",
             "text": f"環境狀態：{status_badge}" + ("（已自動開啟法人買超濾網）" if is_bear else ""),
@@ -503,9 +434,21 @@ def send_line_flex_message(twii, is_bear, breakouts, rebounds, left_buys, watch_
         {"type": "separator", "margin": "md"},
     ]
 
-    watch_box = build_watchlist_box(watch_alerts)
-    if watch_box:
-        body_contents.append(watch_box)
+    if watch_alerts:
+        alert_rows = [
+            {"type": "text", "text": "🔔 自選股即時買賣轉折警報", "weight": "bold", "size": "sm", "color": "#7C3AED"}
+        ]
+        for a in watch_alerts:
+            alert_rows.append({
+                "type": "text",
+                "text": f"{a['name']} {a['price']} → {a['sig']}",
+                "size": "xs",
+                "weight": "bold",
+                "color": "#16A34A" if a["is_sell"] else "#DC2626",
+                "margin": "xs",
+                "wrap": True,
+            })
+        body_contents.append({"type": "box", "layout": "vertical", "margin": "md", "contents": alert_rows})
         body_contents.append({"type": "separator", "margin": "md"})
 
     if is_bear:
@@ -526,7 +469,7 @@ def send_line_flex_message(twii, is_bear, breakouts, rebounds, left_buys, watch_
         "messages": [
             {
                 "type": "flex",
-                "altText": f"📊 台股 AI 三引擎盤後選股與賣點警報 ({now_tw})",
+                "altText": f"📊 台股 AI 三引擎盤後選股報告 ({now_tw})",
                 "contents": {
                     "type": "bubble",
                     "size": "mega",
@@ -537,14 +480,10 @@ def send_line_flex_message(twii, is_bear, breakouts, rebounds, left_buys, watch_
                         "paddingAll": "14px",
                         "contents": [
                             {"type": "text", "text": "📊 台股 AI 三引擎選股日報", "weight": "bold", "size": "md", "color": "#FFFFFF"},
-                            {"type": "text", "text": f"推播時間：{now_tw} (含雙向買賣型態偵測)", "size": "xs", "color": "#E2E8F0", "margin": "xs"},
+                            {"type": "text", "text": f"推播時間：{now_tw} (五線譜＋即時型態)", "size": "xs", "color": "#E2E8F0", "margin": "xs"},
                         ],
                     },
-                    "body": {
-                        "type": "box",
-                        "layout": "vertical",
-                        "contents": body_contents,
-                    },
+                    "body": {"type": "box", "layout": "vertical", "contents": body_contents},
                     "footer": {
                         "type": "box",
                         "layout": "vertical",
@@ -554,11 +493,7 @@ def send_line_flex_message(twii, is_bear, breakouts, rebounds, left_buys, watch_
                                 "style": "primary",
                                 "color": "#2563EB",
                                 "height": "sm",
-                                "action": {
-                                    "type": "uri",
-                                    "label": "📈 開啟互動 K 線與賣點看板",
-                                    "uri": STREAMLIT_APP_URL,
-                                },
+                                "action": {"type": "uri", "label": "📈 開啟互動五線譜與回測看板", "uri": STREAMLIT_APP_URL},
                             }
                         ],
                     },
@@ -568,31 +503,27 @@ def send_line_flex_message(twii, is_bear, breakouts, rebounds, left_buys, watch_
     }
 
     resp = requests.post(
-        "https://api.line.me/v2/bot/message/push",
+        "https://line.me",
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {LINE_CHANNEL_ACCESS_TOKEN}"},
         json=flex_payload,
         timeout=15,
     )
     print("LINE Push Status:", resp.status_code, resp.text)
-
-
 def main():
     twii = get_twii_status(60)
     is_bear = bool(twii and twii["close"] < twii["ma60"])
-
     full_stock_map = get_tw_stock_list(FINMIND_TOKEN, tech_only=False)
-    tech_stock_map = get_tw_stock_list(FINMIND_TOKEN, tech_only=True)
-    if not tech_stock_map:
+    stock_map = get_tw_stock_list(FINMIND_TOKEN, tech_only=True)
+    if not stock_map:
         print("Failed to load stock list.")
         return
 
-    watch_alerts = check_watchlist_status(WATCHLIST_CODES, full_stock_map)
-
-    market_data = download_market_data(list(tech_stock_map.keys()))
+    watch_alerts = check_watchlist_signals(full_stock_map)
+    market_data = download_market_data(list(stock_map.keys()))
     breakouts, rebounds, left_buys = [], [], []
 
     for t, df in market_data.items():
-        if t not in tech_stock_map:
+        if t not in stock_map:
             continue
         close, open_p, high, low, vol = df["Close"], df["Open"], df["High"], df["Low"], df["Volume"]
         vol_ma5 = float((vol / 1000).rolling(5).mean().iloc[-1])
@@ -601,7 +532,6 @@ def main():
         if vol_ma5 < 1000 or curr_c < 20:
             continue
 
-        # 過濾掉當日已出現頂部轉弱賣訊的標的，避免追高接刀
         if detect_sell_signals(df):
             continue
 
@@ -623,12 +553,12 @@ def main():
         vol_ratio = curr_v / vol_ma5 if vol_ma5 > 0 else 1.0
         ma60_bias = (curr_c - ma60) / ma60
         ma20_bias = (curr_c - ma20) / ma20
-        info = tech_stock_map[t]
+        info = stock_map[t]
 
         pat_tags, pat_bonus = detect_instant_patterns(df)
         pat_str = " ".join(pat_tags)
 
-        # 引擎 A：V6 突破 + 上升三角形加分
+        # 引擎 A：V6 突破
         prev_20d_high = float(close.iloc[-21:-1].max())
         box_h, box_l = float(high.iloc[-6:-1].max()), float(low.iloc[-6:-1].min())
         box_range = (box_h - box_l) / box_l if box_l > 0 else 1.0
@@ -656,7 +586,7 @@ def main():
                 "sort_key": pat_bonus + vol_ratio * 10,
             })
 
-        # 引擎 B：黃金分割＋季線共振 + 即時反轉型態加分
+        # 引擎 B：黃金分割＋季線共振
         h60, l60 = float(high.iloc[-60:].max()), float(low.iloc[-60:].min())
         swing = h60 - l60
         if swing > 0 and (ma60 > ma60_20d_ago):
@@ -676,7 +606,7 @@ def main():
                     "sort_key": pat_bonus + (100 if is_conf else 0) + (50 - rsi),
                 })
 
-        # 引擎 C：左側超跌低接（黃金參數 + 5大即時反轉型態優先置頂）
+        # 引擎 C：左側超跌低接
         if swing > 0:
             fib786 = h60 - swing * 0.786
             near_ma120 = abs(curr_c - ma120) / ma120 <= 0.035 or abs(curr_l - ma120) / ma120 <= 0.035
@@ -713,7 +643,7 @@ def main():
         rebounds = [x for x in rebounds if x["net"] > 0]
         left_buys = [x for x in left_buys if x["net"] > 0]
 
-    send_line_flex_message(twii, is_bear, breakouts[:5], rebounds[:5], left_buys[:5], watch_alerts)
+    send_line_flex_message(twii, is_bear, watch_alerts, breakouts[:5], rebounds[:5], left_buys[:5])
 
 
 if __name__ == "__main__":
