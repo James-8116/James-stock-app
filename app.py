@@ -137,7 +137,6 @@ def detect_instant_patterns(df):
     tags = []
     bonus = 0
 
-    # 1. 破底翻 / 鎚子止跌 (Spring / Hammer)
     is_hammer = (lower_shadow >= max(body, c * 0.003) * 1.5) and (upper_shadow <= lower_shadow * 0.4)
     is_spring = (l < l_prev5) and (c > l_prev5) and (c >= o or is_hammer)
     if is_spring:
@@ -147,13 +146,11 @@ def detect_instant_patterns(df):
         tags.append("🔨鎚子止跌")
         bonus += 25
 
-    # 2. 多頭吞噬 (Bullish Engulfing)
     is_engulfing = (c_prev < o_prev) and (c > o) and (o <= c_prev * 1.003) and (c >= o_prev)
     if is_engulfing:
         tags.append("🔥多頭吞噬")
         bonus += 35
 
-    # 3. 晨星反轉 (Morning Star)
     o_prev2 = float(df["Open"].iloc[-3])
     c_prev2 = float(df["Close"].iloc[-3])
     prev2_body = o_prev2 - c_prev2
@@ -168,7 +165,6 @@ def detect_instant_patterns(df):
         tags.append("🌟晨星反轉")
         bonus += 35
 
-    # 4. 長紅反攻 / 貫穿線 (Piercing / Strong Bullish Rebound)
     prev_black_body = o_prev - c_prev
     is_piercing = (c_prev < o_prev) and (c > o) and (c >= c_prev + prev_black_body * 0.5) and (pct_chg >= 2.5)
     is_strong_rebound_k = (c > o) and (pct_chg >= 3.5) and (upper_shadow <= body * 0.35)
@@ -176,7 +172,6 @@ def detect_instant_patterns(df):
         tags.append("⚡長紅反攻")
         bonus += 30
 
-    # 5. 上升三角形收斂突破 (Ascending Triangle)
     sub12 = df.iloc[-13:-1]
     if len(sub12) >= 10:
         first_half_low = float(sub12["Low"].iloc[:6].min())
@@ -190,6 +185,72 @@ def detect_instant_patterns(df):
             bonus += 30
 
     return tags, bonus
+
+
+def detect_sell_signals(df):
+    """頂部轉弱與停利賣點偵測（高檔夜星、空頭吞噬、高檔避雷針、破月線轉弱）"""
+    if len(df) < 22:
+        return []
+    o = float(df["Open"].iloc[-1])
+    h = float(df["High"].iloc[-1])
+    l = float(df["Low"].iloc[-1])
+    c = float(df["Close"].iloc[-1])
+
+    o_prev = float(df["Open"].iloc[-2])
+    c_prev = float(df["Close"].iloc[-2])
+    o_prev2 = float(df["Open"].iloc[-3])
+    c_prev2 = float(df["Close"].iloc[-3])
+
+    ma20 = float(df["Close"].rolling(20).mean().iloc[-1])
+    ma20_prev = float(df["Close"].rolling(20).mean().iloc[-2])
+    h20 = float(df["High"].iloc[-20:].max())
+    near_20d_high = h >= h20 * 0.97 or float(df["High"].iloc[-3:].max()) >= h20 * 0.985
+
+    body = abs(c - o)
+    upper_shadow = h - max(c, o)
+    lower_shadow = min(c, o) - l
+    pct_chg = (c - c_prev) / c_prev * 100 if c_prev > 0 else 0.0
+
+    sell_tags = []
+
+    # 1. 高檔夜星反轉 (Evening Star)
+    prev2_red_body = c_prev2 - o_prev2
+    prev1_body = abs(c_prev - o_prev)
+    is_evening_star = (
+        near_20d_high
+        and (prev2_red_body > c_prev2 * 0.012)
+        and (prev1_body <= prev2_red_body * 0.5)
+        and (c < o)
+        and (c <= (o_prev2 + c_prev2) / 2.0)
+    )
+    if is_evening_star:
+        sell_tags.append("⚠️高檔夜星")
+
+    # 2. 空頭吞噬 (Bearish Engulfing)
+    is_bear_engulfing = (
+        near_20d_high
+        and (c_prev > o_prev)
+        and (c < o)
+        and (o >= c_prev * 0.997)
+        and (c <= o_prev)
+    )
+    if is_bear_engulfing and not is_evening_star:
+        sell_tags.append("⚠️空頭吞噬")
+
+    # 3. 高檔避雷針（長上影線出貨）
+    is_shooting_star = (
+        near_20d_high
+        and (upper_shadow >= max(body, c * 0.004) * 1.8)
+        and (lower_shadow <= upper_shadow * 0.4)
+    )
+    if is_shooting_star and not sell_tags:
+        sell_tags.append("⚠️高檔避雷針")
+
+    # 4. 帶量長黑跌破月線轉弱
+    if (c_prev >= ma20_prev) and (c < ma20) and (c < o) and (pct_chg <= -2.0):
+        sell_tags.append("⚠️破月線轉弱")
+
+    return sell_tags
 
 
 def render_candlestick_chart(df, title_label):
@@ -226,20 +287,54 @@ def render_candlestick_chart(df, title_label):
     if ma240 is not None and not ma240.isna().all():
         fig.add_trace(go.Scatter(x=dates_str, y=ma240, mode="lines", name="年線 (240MA)", line=dict(color="#475569", width=1.6, dash="dashdot")))
 
-    pat_tags, _ = detect_instant_patterns(df)
-    if pat_tags:
-        last_x = dates_str[-1]
-        last_low = float(sub["Low"].iloc[-1])
+    # 掃描近 60 日內出現的所有買進/止跌轉折訊號 (▲) 與頂部賣出轉弱訊號 (▼)
+    buy_x, buy_y, buy_txt = [], [], []
+    sell_x, sell_y, sell_txt = [], [], []
+    start_offset = len(df) - len(sub)
+
+    for idx_in_sub in range(len(sub)):
+        abs_idx = start_offset + idx_in_sub
+        if abs_idx < 22:
+            continue
+        slice_df = df.iloc[:abs_idx + 1]
+        b_tags, _ = detect_instant_patterns(slice_df)
+        s_tags = detect_sell_signals(slice_df)
+
+        if b_tags and (idx_in_sub == len(sub) - 1 or not buy_x or idx_in_sub - dates_str.index(buy_x[-1]) >= 4):
+            buy_x.append(dates_str[idx_in_sub])
+            buy_y.append(float(sub["Low"].iloc[idx_in_sub]) * 0.985)
+            buy_txt.append(b_tags[0])
+
+        if s_tags and (idx_in_sub == len(sub) - 1 or not sell_x or idx_in_sub - dates_str.index(sell_x[-1]) >= 4):
+            sell_x.append(dates_str[idx_in_sub])
+            sell_y.append(float(sub["High"].iloc[idx_in_sub]) * 1.015)
+            sell_txt.append(s_tags[0])
+
+    if buy_x:
         fig.add_trace(
             go.Scatter(
-                x=[last_x],
-                y=[last_low * 0.985],
+                x=buy_x,
+                y=buy_y,
                 mode="markers+text",
-                name="即時型態訊號",
-                text=[" ".join(pat_tags)],
+                name="買點/止跌訊號",
+                text=buy_txt,
                 textposition="bottom center",
-                textfont=dict(color="#D97706", size=12),
-                marker=dict(symbol="triangle-up", size=12, color="#D97706"),
+                textfont=dict(color="#D97706", size=11),
+                marker=dict(symbol="triangle-up", size=11, color="#D97706"),
+            )
+        )
+
+    if sell_x:
+        fig.add_trace(
+            go.Scatter(
+                x=sell_x,
+                y=sell_y,
+                mode="markers+text",
+                name="賣點/轉弱訊號",
+                text=sell_txt,
+                textposition="top center",
+                textfont=dict(color="#15803D", size=11),
+                marker=dict(symbol="triangle-down", size=11, color="#16A34A"),
             )
         )
 
@@ -250,11 +345,11 @@ def render_candlestick_chart(df, title_label):
     ]:
         fig.add_hline(y=lvl, line_dash="dash", line_color=color, line_width=1, annotation_text=label, annotation_position="top left")
 
-    st.markdown(f"**📈 {title_label} — 近 60 日 K 線與五線譜 / 黃金分割支撐位階**")
+    st.markdown(f"**📈 {title_label} — 近 60 日 K 線與五線譜 / 買賣轉折訊號**")
     fig.update_layout(
         xaxis_rangeslider_visible=False,
-        height=470,
-        margin=dict(l=20, r=20, t=40, b=30),
+        height=490,
+        margin=dict(l=20, r=20, t=40, b=35),
         legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
         xaxis=dict(type="category", nticks=10),
         yaxis=dict(title="股價 (元)"),
@@ -801,7 +896,7 @@ with tab1:
 
         if chart_candidates:
             st.divider()
-            st.subheader("🕯️ 篩選標的互動五線譜 K 線與型態預覽")
+            st.subheader("🕯️ 篩選標的互動五線譜 K 線與買賣轉折預覽")
             selected_label = st.selectbox("選擇要檢視線圖的標的：", list(chart_candidates.keys()), key="sel_scan")
             sel_df, sel_name, sel_price = chart_candidates[selected_label]
             render_candlestick_chart(sel_df, f"{sel_name} — 現價 {sel_price}")
@@ -862,8 +957,8 @@ with tab2:
             st.dataframe(bt_df.sort_values("進場日", ascending=False).head(20), use_container_width=True, hide_index=True)
 
 with tab3:
-    st.subheader("🔔 自選股階梯支撐與五線譜防守速查")
-    st.caption("直接點擊下方表格輸入或增減股票代號，系統將自動帶出中文股名、即時型態、RSI 與五線譜支撐位階：")
+    st.subheader("🔔 自選股階梯支撐與頂部賣點監控")
+    st.caption("直接點擊下方表格輸入或增減股票代號，系統將自動偵測買進止跌訊號（▲）與頂部轉弱賣點（▼），並算出反壓目標與支撐防線：")
 
     full_stock_map, _ = get_tw_stock_list(FINMIND_TOKEN, tech_only=False)
     code_to_name = {v["id"]: v["name"] for v in full_stock_map.values()}
@@ -900,10 +995,18 @@ with tab3:
         fib618 = h60 - swing * 0.618
         fib786 = h60 - swing * 0.786
 
-        pat_tags, _ = detect_instant_patterns(df)
-        pat_str = " ".join(pat_tags) if pat_tags else "—"
+        buy_tags, _ = detect_instant_patterns(df)
+        sell_tags = detect_sell_signals(df)
+        all_tags = sell_tags + buy_tags
+        pat_str = " ".join(all_tags) if all_tags else "—"
 
-        if curr_c < fib786:
+        # 上方反彈壓力賣點目標
+        resist_targets = [x for x in (ma20, ma60, fib500, h60) if x > curr_c * 1.01]
+        sell_target_str = f"{min(resist_targets):.1f} / {h60:.1f}" if resist_targets else f"{h60:.1f} (波段前高)"
+
+        if sell_tags:
+            status_tag = f"🚨觸發賣訊({sell_tags[0].replace('⚠️','')})"
+        elif curr_c < fib786:
             status_tag = "⚠️跌破0.786"
         elif curr_c < ma60:
             status_tag = "🔻季線下"
@@ -917,11 +1020,11 @@ with tab3:
         rows_out.append({
             "代號名稱": label_title,
             "現價": f"{curr_c:.1f} ({pct_chg:+.1f}%)",
-            "即時型態": pat_str,
+            "買賣訊號": pat_str,
             "RSI / 狀態": f"{rsi_val:.0f} / {status_tag}",
+            "反壓賣點目標": sell_target_str,
             "月線": f"{ma20:.1f}",
             "季線": f"{ma60:.1f}",
-            "Fib 0.500": f"{fib500:.1f}",
             "Fib 0.618": f"{fib618:.1f}",
             "防守 0.786": f"{fib786:.1f}",
         })
@@ -932,6 +1035,6 @@ with tab3:
 
     if watch_chart_dict:
         st.divider()
-        sel_watch = st.selectbox("📈 選擇自選股預覽五線譜 K 線圖：", list(watch_chart_dict.keys()), key="sel_watch")
+        sel_watch = st.selectbox("📈 選擇自選股預覽五線譜 K 線圖（含 ▲ 買點與 ▼ 賣點標記）：", list(watch_chart_dict.keys()), key="sel_watch")
         w_df, w_title = watch_chart_dict[sel_watch]
         render_candlestick_chart(w_df, w_title)
