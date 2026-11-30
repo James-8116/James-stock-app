@@ -1,11 +1,14 @@
 import os
 import time
+import urllib3
 import requests
 import streamlit as st
 import streamlit.components.v1 as components
 import yfinance as yf
 import pandas as pd
 from datetime import datetime, timedelta, timezone
+
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 st.set_page_config(page_title="台股 AI 雙策略波段監控看板", page_icon="📊", layout="wide")
 
@@ -26,11 +29,17 @@ components.html(
     height=0,
 )
 
-# 1. 修正 FinMind API 端點網址
-FINMIND_TOKEN = "".join(str(st.secrets.get("FINMIND_TOKEN", os.environ.get("FINMIND_TOKEN", ""))).split())
+try:
+    _secret_token = st.secrets.get("FINMIND_TOKEN", "")
+except Exception:
+    _secret_token = ""
+
+FINMIND_TOKEN = "".join(str(_secret_token or os.environ.get("FINMIND_TOKEN", "")).split())
 FINMIND_URL = "https://api.finmindtrade.com/api/v4/data"
 TW_TZ = timezone(timedelta(hours=8))
 
+# 證交所與櫃買中心產業代碼對照 (24~31為電子科技類股)
+TECH_CODES = {"24", "25", "26", "27", "28", "29", "30", "31"}
 TECH_INDUSTRIES = {
     "半導體業", "電腦及週邊設備業", "電子零組件業", "光電業",
     "通信網路業", "電子通路業", "資訊服務業", "其他電子業"
@@ -82,31 +91,83 @@ def get_twii_status(lookback_days=60):
 
 
 @st.cache_data(ttl=86400)
-def get_tw_stock_list(token, tech_only=True):
+def _fetch_official_tw_stocks(tech_only=True):
+    stock_map = {}
+    headers = {"User-Agent": "Mozilla/5.0"}
+    # 1. 上市公司 (TWSE OpenAPI)
     try:
-        res = requests.get(FINMIND_URL, params={"dataset": "TaiwanStockInfo", "token": token}, timeout=15).json()
-        if res.get("msg") != "success":
-            return {}
-        df = pd.DataFrame(res["data"])
-        latest_date = pd.to_datetime(df["date"]).max()
-        cutoff = (latest_date - pd.Timedelta(days=7)).strftime("%Y-%m-%d")
-        cond = (
-            df["type"].isin(["twse", "tpex"])
-            & (df["stock_id"].str.len() == 4)
-            & (df["stock_id"].str.isdigit())
-            & (df["date"] >= cutoff)
-        )
-        if tech_only and "industry_category" in df.columns:
-            cond = cond & (df["industry_category"].isin(TECH_INDUSTRIES))
-        df = df[cond].drop_duplicates(subset=["stock_id"], keep="last")
-        return {
-            r["stock_id"] + (".TW" if r["type"] == "twse" else ".TWO"): {
-                "id": r["stock_id"], "name": r["stock_name"], "industry": r.get("industry_category", "電子科技")
-            }
-            for _, r in df.iterrows()
-        }
+        r_twse = requests.get("https://openapi.twse.com.tw/v1/opendata/t187ap03_L", headers=headers, timeout=15, verify=False)
+        if r_twse.status_code == 200:
+            for item in r_twse.json():
+                sid = str(item.get("公司代號", "")).strip()
+                name = str(item.get("公司簡稱", "")).strip()
+                ind = str(item.get("產業別", "")).strip()
+                if len(sid) == 4 and sid.isdigit():
+                    if not tech_only or (ind in TECH_CODES or ind in TECH_INDUSTRIES):
+                        stock_map[f"{sid}.TW"] = {"id": sid, "name": name, "industry": ind or "上市電子"}
     except Exception:
-        return {}
+        pass
+
+    # 2. 上櫃公司 (TPEx OpenAPI)
+    try:
+        r_tpex = requests.get("https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O", headers=headers, timeout=15, verify=False)
+        if r_tpex.status_code == 200:
+            for item in r_tpex.json():
+                sid = str(item.get("SecuritiesCompanyCode", "")).strip()
+                name = str(item.get("CompanyAbbreviation", "")).strip()
+                ind = str(item.get("SecuritiesIndustryCode", "")).strip()
+                if len(sid) == 4 and sid.isdigit():
+                    if not tech_only or (ind in TECH_CODES or ind in TECH_INDUSTRIES):
+                        stock_map[f"{sid}.TWO"] = {"id": sid, "name": name, "industry": ind or "上櫃電子"}
+    except Exception:
+        pass
+
+    if not stock_map:
+        raise RuntimeError("Official OpenAPI returned empty")
+    return stock_map
+
+
+@st.cache_data(ttl=86400)
+def _fetch_finmind_tw_stocks(token, tech_only=True):
+    if not token:
+        raise RuntimeError("No FinMind token")
+    res = requests.get(FINMIND_URL, params={"dataset": "TaiwanStockInfo", "token": token}, timeout=15).json()
+    if res.get("msg") != "success" or not res.get("data"):
+        raise RuntimeError(f"FinMind error: {res.get('msg')}")
+    df = pd.DataFrame(res["data"])
+    latest_date = pd.to_datetime(df["date"]).max()
+    cutoff = (latest_date - pd.Timedelta(days=7)).strftime("%Y-%m-%d")
+    cond = (
+        df["type"].isin(["twse", "tpex"])
+        & (df["stock_id"].str.len() == 4)
+        & (df["stock_id"].str.isdigit())
+        & (df["date"] >= cutoff)
+    )
+    if tech_only and "industry_category" in df.columns:
+        cond = cond & (df["industry_category"].isin(TECH_INDUSTRIES))
+    df = df[cond].drop_duplicates(subset=["stock_id"], keep="last")
+    result = {
+        r["stock_id"] + (".TW" if r["type"] == "twse" else ".TWO"): {
+            "id": r["stock_id"], "name": r["stock_name"], "industry": r.get("industry_category", "電子科技")
+        }
+        for _, r in df.iterrows()
+    }
+    if not result:
+        raise RuntimeError("FinMind filtered list empty")
+    return result
+
+
+def get_tw_stock_list(token, tech_only=True):
+    # 第一層：優先使用證交所/櫃買中心官方 OpenAPI（零額度消耗、不卡 IP）
+    try:
+        return _fetch_official_tw_stocks(tech_only=tech_only), "官方證交所/櫃買 OpenAPI"
+    except Exception:
+        pass
+    # 第二層：備援使用 FinMind
+    try:
+        return _fetch_finmind_tw_stocks(token, tech_only=tech_only), "FinMind 備援接口"
+    except Exception as e:
+        return {}, str(e)
 
 
 @st.cache_data(ttl=3600)
@@ -159,7 +220,6 @@ def check_inst_buy_5d(stock_id, token):
     return 0
 
 
-# 預先抓取大盤狀態以連動風控設定
 twii = get_twii_status(60)
 is_bear_market = bool(twii and twii["close"] < twii["ma60"])
 
@@ -172,7 +232,7 @@ with st.sidebar:
     top_each = st.slider("每組顯示檔數 (TOP N)", 3, 10, 5)
     st.divider()
     if not FINMIND_TOKEN:
-        FINMIND_TOKEN = st.text_input("輸入 FinMind Token", type="password")
+        FINMIND_TOKEN = st.text_input("輸入 FinMind Token (選填，用於查法人買賣超)", type="password")
 
 st.title("📊 台股 AI 雙策略選股與監控看板")
 
@@ -198,22 +258,21 @@ if twii:
 tab1, tab2 = st.tabs(["🚀 雙引擎選股 TOP 10 (V6突破 ＋ 黃金分割共振)", "🔔 自選股階梯支撐監控"])
 
 with tab1:
-    if not FINMIND_TOKEN:
-        st.warning("⚠️ 請在左側輸入 FinMind Token。")
-        st.stop()
-
     b1, b2 = st.columns(2)
     run_scan = b1.button("🚀 執行雙引擎 TOP 10 掃描", type="primary", use_container_width=True)
     force_refresh = b2.button("🔄 強制更新最新報價", use_container_width=True)
     if force_refresh:
         download_market_data.clear()
+        _fetch_official_tw_stocks.clear()
+        _fetch_finmind_tw_stocks.clear()
 
     if run_scan or force_refresh or "dual_cached" in st.session_state:
-        stock_map = get_tw_stock_list(FINMIND_TOKEN, tech_only=only_tech)
+        stock_map, source_msg = get_tw_stock_list(FINMIND_TOKEN, tech_only=only_tech)
         if not stock_map:
-            st.error("❌ 無法取得台股清單，請檢查 FinMind Token 是否正確或額度是否已滿。")
+            st.error(f"❌ 無法取得台股清單（原因：{source_msg}）。請稍後再試或檢查網路連線。")
             st.stop()
 
+        st.caption(f"📡 清單來源：{source_msg}（共載入 {len(stock_map)} 檔目標股票）")
         market_data = download_market_data(list(stock_map.keys()))
         st.session_state["dual_cached"] = True
 
@@ -245,7 +304,7 @@ with tab1:
             ma60_bias = (curr_c - ma60) / ma60
             info = stock_map[t]
 
-            # 引擎 A：V6 突破（新增季線乖離率 <= 20% 過濾末升段追高）
+            # 引擎 A：V6 突破
             prev_20d_high = float(close.iloc[-21:-1].max())
             box_h, box_l = float(high.iloc[-6:-1].max()), float(low.iloc[-6:-1].min())
             box_range = (box_h - box_l) / box_l if box_l > 0 else 1.0
@@ -271,7 +330,7 @@ with tab1:
                     "雙重防守": f"{init_stop:.1f}", "sort_key": vol_ratio
                 })
 
-            # 引擎 B：黃金分割＋季線共振低接（新增季線趨勢向上 ma60 > ma60_20d_ago 過濾空頭刀）
+            # 引擎 B：黃金分割＋季線共振低接
             h60, l60 = float(high.iloc[-60:].max()), float(low.iloc[-60:].min())
             swing = h60 - l60
             if swing > 0 and (ma60 > ma60_20d_ago):
@@ -295,11 +354,15 @@ with tab1:
         with st.spinner("核對三大法人買賣超中..."):
             for grp in (breakouts, rebounds):
                 for item in grp:
-                    net = check_inst_buy_5d(item["代號"], FINMIND_TOKEN)
-                    item["5日法人"] = f"{net:+,}張"
-                    item["_net"] = net
+                    if FINMIND_TOKEN:
+                        net = check_inst_buy_5d(item["代號"], FINMIND_TOKEN)
+                        item["5日法人"] = f"{net:+,}張"
+                        item["_net"] = net
+                    else:
+                        item["5日法人"] = "未設Token"
+                        item["_net"] = 0
 
-        if req_inst:
+        if req_inst and FINMIND_TOKEN:
             breakouts = [x for x in breakouts if x["_net"] > 0]
             rebounds = [x for x in rebounds if x["_net"] > 0]
 
