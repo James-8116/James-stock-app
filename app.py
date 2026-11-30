@@ -126,10 +126,10 @@ def detect_instant_patterns(df, strict_chart_filter=False):
         ma60_bias = (c - ma60) / ma60 if ma60 > 0 else 0.0
 
         was_below_ma60_5d = float(close_s.iloc[-6:-1].min()) < ma60
-        is_strong_surge = ((c > o) and (pct_chg >= 3.0)) or (pct_chg >= 4.5)
-        base_breakout = was_below_ma60_5d and (c > ma20) and (c > ma60) and is_strong_surge and (rsi_val <= 68.0)
+        is_strong_surge = ((c > o) and (pct_chg >= 3.0)) or (pct_chg >= 4.0)
+        base_breakout = was_below_ma60_5d and (c > ma20) and (c > ma60) and is_strong_surge and (rsi_val <= 76.0)
 
-        if not has_ma240 and (c < ma60 * 0.85) and (rsi_val <= 30.0 or ma20_bias <= -0.10) and (c > o) and (l >= l_prev * 0.995):
+        if not has_ma240 and (c < ma60 * 0.84) and (rsi_val <= 34.0 or ma20_bias <= -0.09) and (c > c_prev) and (l >= l_prev * 0.985):
             deep_bottom_stabilize = True
 
         if strict_chart_filter:
@@ -139,7 +139,7 @@ def detect_instant_patterns(df, strict_chart_filter=False):
             fib786 = h60 - swing * 0.786
 
             if c < ma60:
-                is_deep_oversold = (rsi_val <= 34.0) or (ma20_bias <= -0.085)
+                is_deep_oversold = (rsi_val <= 35.0) or (ma20_bias <= -0.085)
                 near_deep_support = deep_bottom_stabilize or reclaim_ma240 or (abs(l - fib786) / fib786 <= 0.025)
                 if not (is_deep_oversold and near_deep_support):
                     return [], 0
@@ -958,7 +958,7 @@ with tab2:
             st.dataframe(bt_df.sort_values("進場日", ascending=False).head(20), use_container_width=True, hide_index=True)
 with tab3:
     st.subheader("🔔 自選股階梯支撐與頂部賣點監控")
-    st.caption("直接點擊下方表格輸入代號或中文名稱（如 2330、台亞、2303 聯電），系統將自動補全「代號＋股名」並繪製五線譜：")
+    st.caption("直接點擊下方表格輸入代號或中文名稱（如 2330、台亞、4720 德淵），新增後將自動記憶在網址列，重整網頁也不會消失：")
 
     full_stock_map, _ = get_tw_stock_list(FINMIND_TOKEN, tech_only=False)
     code_to_name = {v["id"]: v["name"] for v in full_stock_map.values()}
@@ -973,8 +973,11 @@ with tab3:
     except Exception:
         pass
 
+    saved_watch = st.query_params.get("watch", "")
+    init_rows = [{"代號": x.strip()} for x in saved_watch.split(",") if x.strip()] if saved_watch else DEFAULT_HOLDINGS
+
     edited_df = st.data_editor(
-        pd.DataFrame(DEFAULT_HOLDINGS),
+        pd.DataFrame(init_rows),
         num_rows="dynamic",
         use_container_width=True,
         hide_index=True,
@@ -982,6 +985,10 @@ with tab3:
             "代號": st.column_config.TextColumn("輸入代號或股名 (例: 2330 或 台亞)")
         },
     )
+    curr_watch = ",".join(str(x).strip() for x in edited_df["代號"].dropna() if str(x).strip())
+    if curr_watch and curr_watch != saved_watch:
+        st.query_params["watch"] = curr_watch
+
     rows_out = []
     watch_chart_dict = {}
     for _, r in edited_df.iterrows():
