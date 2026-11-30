@@ -132,7 +132,13 @@ def detect_instant_patterns(df, strict_chart_filter=False):
 
     close_s = df["Close"]
     ma240_val = float(close_s.rolling(240).mean().iloc[-1]) if len(df) >= 240 else None
-    reclaim_ma240 = (ma240_val is not None and not pd.isna(ma240_val)) and (c > ma240_val and c_prev <= ma240_val and c > o)
+    low_3d = float(df["Low"].iloc[-3:].min())
+    reclaim_ma240 = (
+        (ma240_val is not None and not pd.isna(ma240_val))
+        and (low_3d < ma240_val)
+        and (c > ma240_val * 1.005)
+        and (c > o)
+    )
 
     if strict_chart_filter and len(df) >= 60:
         ma20 = float(close_s.rolling(20).mean().iloc[-1])
@@ -233,7 +239,6 @@ def detect_sell_signals(df):
 
     body = abs(c - o)
     upper_shadow = h - max(c, o)
-    lower_shadow = min(c, o) - l
     pct_chg = (c - c_prev) / c_prev * 100 if c_prev > 0 else 0.0
 
     sell_tags = []
@@ -262,8 +267,10 @@ def detect_sell_signals(df):
 
     is_shooting_star = (
         near_20d_high
-        and (upper_shadow >= max(body, c * 0.004) * 1.8)
-        and (lower_shadow <= upper_shadow * 0.4)
+        and (
+            (upper_shadow >= max(body, c * 0.003) * 1.2)
+            or (h >= h20 and c < o)
+        )
     )
     if is_shooting_star and not sell_tags:
         sell_tags.append("高檔避雷針")
@@ -323,12 +330,12 @@ def render_candlestick_chart(df, title_label):
         if b_tags and (idx_in_sub == len(sub) - 1 or not buy_x or idx_in_sub - dates_str.index(buy_x[-1]) >= 5):
             buy_x.append(dates_str[idx_in_sub])
             buy_y.append(float(sub["Low"].iloc[idx_in_sub]) * 0.985)
-            buy_txt.append(b_tags[0])
+            buy_txt.append(b_tags)
 
         if s_tags and (idx_in_sub == len(sub) - 1 or not sell_x or idx_in_sub - dates_str.index(sell_x[-1]) >= 5):
             sell_x.append(dates_str[idx_in_sub])
             sell_y.append(float(sub["High"].iloc[idx_in_sub]) * 1.015)
-            sell_txt.append(s_tags[0])
+            sell_txt.append(s_tags)
 
     if buy_x:
         fig.add_trace(
