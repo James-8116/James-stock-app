@@ -125,17 +125,16 @@ def plot_stock_kline(df, title_label):
             annotation_font_color=color,
         )
 
+    st.markdown(f"**📈 {title_label} — 近 60 日 K 線與黃金分割支撐位階**")
     fig.update_layout(
-        title=f"📈 {title_label} — 近 60 日 K 線與黃金分割支撐位階",
         xaxis_rangeslider_visible=False,
         height=460,
-        margin=dict(l=20, r=20, t=50, b=20),
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+        margin=dict(l=20, r=20, t=40, b=20),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
         xaxis=dict(type="category", nticks=10),
         yaxis=dict(title="股價 (元)"),
     )
     st.plotly_chart(fig, use_container_width=True)
-
 
 @st.cache_data(ttl=55)
 def get_twii_status(lookback_days=60):
