@@ -542,7 +542,7 @@ def download_backtest_data(tickers):
     return all_dfs, twii
 
 
-def run_left_side_backtest(mode, rsi_thresh, bias_thresh, tp_pct, sl_pct, max_hold_days=15):
+def run_three_engine_backtest(engine_choice, exit_mode, rsi_thresh, bias_thresh, tp_pct, sl_pct, max_hold_days=18):
     stock_dfs, twii_df = download_backtest_data(BACKTEST_UNIVERSE)
     if twii_df.empty:
         return None
@@ -551,7 +551,9 @@ def run_left_side_backtest(mode, rsi_thresh, bias_thresh, tp_pct, sl_pct, max_ho
 
     for ticker, df in stock_dfs.items():
         close, high, low, open_p, vol = df["Close"], df["High"], df["Low"], df["Open"], df["Volume"]
+        ma5 = close.rolling(5).mean()
         ma20 = close.rolling(20).mean()
+        ma60 = close.rolling(60).mean()
         ma120 = close.rolling(120).mean()
         ma240 = close.rolling(240).mean()
         rsi = calculate_rsi(close, 14)
@@ -560,74 +562,114 @@ def run_left_side_backtest(mode, rsi_thresh, bias_thresh, tp_pct, sl_pct, max_ho
 
         i, n = 245, len(df)
         while i < n - 1:
-            curr_c, curr_l, curr_o = float(close.iloc[i]), float(low.iloc[i]), float(open_p.iloc[i])
-            prev_l = float(low.iloc[i - 1])
-            m20, m120, m240 = float(ma20.iloc[i]), float(ma120.iloc[i]), float(ma240.iloc[i])
-            r_val, v_val, v_ma5 = float(rsi.iloc[i]), float(vol.iloc[i]), float(vol_ma5.iloc[i])
+            curr_c, curr_l, curr_h, curr_o = float(close.iloc[i]), float(low.iloc[i]), float(high.iloc[i]), float(open_p.iloc[i])
+            prev_c, prev_l = float(close.iloc[i - 1]), float(low.iloc[i - 1])
+            m20, m60, m60_20d = float(ma20.iloc[i]), float(ma60.iloc[i]), float(ma60.iloc[i - 20])
+            m120, m240 = float(ma120.iloc[i]), float(ma240.iloc[i])
+            r_val, prev_r = float(rsi.iloc[i]), float(rsi.iloc[i - 1])
+            v_val, v_ma5 = float(vol.iloc[i]), float(vol_ma5.iloc[i])
             swing = float(h60.iloc[i] - l60.iloc[i])
 
-            if pd.isna(m240) or pd.isna(r_val) or m20 <= 0 or swing <= 0:
+            if pd.isna(m240) or pd.isna(r_val) or m20 <= 0 or m60 <= 0 or swing <= 0:
                 i += 1
                 continue
 
-            fib786 = float(h60.iloc[i]) - swing * 0.786
+            entry_date = df.index[i]
+            is_bull_mkt = True
+            if entry_date in twii_df.index:
+                t_c = float(twii_df.loc[entry_date, "Close"])
+                t_m60 = float(twii_ma60.loc[entry_date])
+                if not pd.isna(t_m60):
+                    is_bull_mkt = t_c >= t_m60
+
+            pct_chg = (curr_c - prev_c) / prev_c * 100
+            vol_ratio = v_val / v_ma5 if v_ma5 > 0 else 1.0
             ma20_bias = (curr_c - m20) / m20 * 100
-            near_ma240 = abs(curr_c - m240) / m240 <= 0.035 or abs(curr_l - m240) / m240 <= 0.035
-            near_ma120 = abs(curr_c - m120) / m120 <= 0.035 or abs(curr_l - m120) / m120 <= 0.035
-            near_fib786 = abs(curr_c - fib786) / fib786 <= 0.030 or abs(curr_l - fib786) / fib786 <= 0.030
+            ma60_bias = (curr_c - m60) / m60
+            triggered_engine = None
 
-            is_oversold = (r_val <= rsi_thresh) or (ma20_bias <= -bias_thresh)
-            is_stabilizing = (curr_c >= prev_l) or (curr_c > curr_o) or ((min(curr_c, curr_o) - curr_l) > abs(curr_c - curr_o) * 0.8)
+            # 1. 引擎 A：V6 強勢突破
+            if "引擎 A" in engine_choice or "三引擎全天候" in engine_choice:
+                prev_20d_high = float(close.iloc[i - 20:i].max())
+                box_range = (float(high.iloc[i - 5:i].max()) - float(low.iloc[i - 5:i].min())) / max(float(low.iloc[i - 5:i].min()), 1e-6)
+                if (
+                    is_bull_mkt
+                    and (curr_c > m20 > m60 > m120)
+                    and ((m60 - m60_20d) / m60_20d >= 0.025)
+                    and (ma60_bias <= 0.20)
+                    and (box_range <= 0.085)
+                    and (curr_c > prev_20d_high)
+                    and (curr_c > curr_o)
+                    and (2.0 <= pct_chg <= 8.0)
+                    and (vol_ratio >= 1.25)
+                    and (55 <= r_val <= 73)
+                ):
+                    triggered_engine = "🚀引擎A突破"
 
-            pat_tags, _ = detect_instant_patterns(df.iloc[max(0, i - 15):i + 1])
-            has_reversal_pat = any(k in "".join(pat_tags) for k in ("破底翻", "鎚子", "吞噬", "晨星", "長紅反攻", "底部止跌", "築底突破"))
+            # 2. 引擎 B：黃金分割＋季線共振
+            if not triggered_engine and ("引擎 B" in engine_choice or "三引擎全天候" in engine_choice):
+                fib500, fib618 = float(h60.iloc[i]) - swing * 0.500, float(h60.iloc[i]) - swing * 0.618
+                hit_fib = fib618 if (abs(curr_c - fib618) / fib618 <= 0.025 or abs(curr_l - fib618) / fib618 <= 0.025) else (
+                          fib500 if (abs(curr_c - fib500) / fib500 <= 0.025 or abs(curr_l - fib500) / fib500 <= 0.025) else None)
+                if hit_fib and (m60 > m60_20d) and (r_val <= 44) and (r_val >= prev_r - 1.0):
+                    triggered_engine = "📉引擎B共振"
 
-            if "保守版" in mode:
-                vol_shrink = v_val < v_ma5 * 0.85 if v_ma5 > 0 else True
-                signal = near_ma240 and is_oversold and is_stabilizing and vol_shrink
-            elif "即時反轉型態" in mode:
-                signal = (near_ma120 or near_ma240 or near_fib786) and is_oversold and has_reversal_pat
-            else:
-                signal = (near_ma120 or near_ma240 or near_fib786) and is_oversold and is_stabilizing
+            # 3. 引擎 C：左側超跌低接（套用空頭自動收緊 RSI 保護）
+            if not triggered_engine and ("引擎 C" in engine_choice or "三引擎全天候" in engine_choice):
+                fib786 = float(h60.iloc[i]) - swing * 0.786
+                near_sup = (
+                    (abs(curr_c - m240) / m240 <= 0.035 or abs(curr_l - m240) / m240 <= 0.035)
+                    or (abs(curr_c - m120) / m120 <= 0.035 or abs(curr_l - m120) / m120 <= 0.035)
+                    or (abs(curr_c - fib786) / fib786 <= 0.030 or abs(curr_l - fib786) / fib786 <= 0.030)
+                )
+                eff_rsi = min(rsi_thresh, 28) if not is_bull_mkt else rsi_thresh
+                is_oversold = (r_val <= eff_rsi) or (ma20_bias <= -bias_thresh)
+                is_stab = (curr_c >= prev_l) or (curr_c > curr_o)
+                if near_sup and is_oversold and is_stab:
+                    triggered_engine = "🧲引擎C低接"
 
-            if signal:
+            if triggered_engine:
                 entry_price = curr_c
-                entry_date = df.index[i]
-                is_bull_mkt = True
-                if entry_date in twii_df.index:
-                    t_c = float(twii_df.loc[entry_date, "Close"])
-                    t_m60 = float(twii_ma60.loc[entry_date])
-                    if not pd.isna(t_m60):
-                        is_bull_mkt = t_c >= t_m60
-
                 exit_price, exit_reason, hold_days = None, "時間到期", 1
+                crossed_ma20 = False
+
                 for j in range(1, max_hold_days + 1):
                     if i + j >= n:
                         break
                     hold_days = j
-                    day_h, day_l, day_m20 = float(high.iloc[i + j]), float(low.iloc[i + j]), float(ma20.iloc[i + j])
+                    d_c, d_h, d_l, d_o = float(close.iloc[i + j]), float(high.iloc[i + j]), float(low.iloc[i + j]), float(open_p.iloc[i + j])
+                    d_m5, d_m20 = float(ma5.iloc[i + j]), float(ma20.iloc[i + j])
                     stop_price = entry_price * (1 - sl_pct / 100.0)
                     tp_price = entry_price * (1 + tp_pct / 100.0)
 
-                    if day_l <= stop_price:
-                        exit_price = min(float(open_p.iloc[i + j]), stop_price)
+                    if d_l <= stop_price:
+                        exit_price = min(d_o, stop_price)
                         exit_reason = "硬停損"
                         break
-                    if day_h >= tp_price:
-                        exit_price = max(float(open_p.iloc[i + j]), tp_price)
-                        exit_reason = "固定停利"
-                        break
-                    if day_h >= day_m20 and day_m20 > entry_price * 1.015:
-                        exit_price = day_m20
-                        exit_reason = "觸及月線停利"
+                    if d_h >= tp_price:
+                        exit_price = max(d_o, tp_price)
+                        exit_reason = f"停利(+{tp_pct:.0f}%)"
                         break
 
+                    if "抱波段" in exit_mode:
+                        if d_c > d_m20:
+                            crossed_ma20 = True
+                        if crossed_ma20 and d_c < d_m5 and d_c > entry_price * 1.015:
+                            exit_price = d_c
+                            exit_reason = "抱波段破5日線停利"
+                            break
+                    else:
+                        if d_h >= d_m20 and d_m20 > entry_price * 1.015:
+                            exit_price = d_m20
+                            exit_reason = "觸及月線即停利"
+                            break
+
                 if exit_price is None:
-                    end_idx = min(i + max_hold_days, n - 1)
-                    exit_price = float(close.iloc[end_idx])
+                    exit_price = float(close.iloc[min(i + max_hold_days, n - 1)])
 
                 net_ret = ((exit_price - entry_price) / entry_price - 0.00585) * 100
                 trades.append({
+                    "策略引擎": triggered_engine,
                     "代號": ticker.replace(".TW", "").replace(".TWO", ""),
                     "進場日": entry_date.strftime("%Y-%m-%d"),
                     "大盤環境": "多頭(季線上)" if is_bull_mkt else "空頭(季線下)",
@@ -686,16 +728,16 @@ if twii:
     if is_bear_market:
         st.error(
             f"🚨 **大盤空頭防守警報**：加權指數目前位於季線（{twii['ma60']:,.0f}）下方！\n"
-            f"* 建議將總持股水位降至 **30% 以下**，系統已自動將 **「🧲 引擎 C：左側超跌低接」** 置頂優先顯示，並預設開啟法人買超濾網。"
+            f"* 建議將總持股水位降至 **30% 以下**，系統已自動套用回測最佳化防守：**置頂引擎 C、收緊超賣門檻（RSI ≤ 28）並預設開啟法人買超濾網**。"
         )
     else:
         st.success(
-            f"🟢 **大盤多頭順風環境**：加權指數穩站季線（{twii['ma60']:,.0f}）之上，三引擎全天候正常運作，可依紀律分批布局。"
+            f"🟢 **大盤多頭順風環境**：加權指數穩站季線（{twii['ma60']:,.0f}）之上，三引擎全天候正常運作（已套用抱波段移動停利目標）。"
         )
 
 tab1, tab2, tab3 = st.tabs([
     "🚀 三引擎全天候選股 (突破 ＋ 共振 ＋ 左側低接)",
-    "📊 左側低接歷史勝率回測驗證",
+    "📊 三引擎 2 年歷史回測與抱波段驗證",
     "🔔 自選股階梯支撐監控"
 ])
 with tab1:
@@ -728,6 +770,7 @@ with tab1:
             if vol_ma5 < min_vol or curr_c < min_price:
                 continue
 
+            ma5 = float(close.rolling(5).mean().iloc[-1])
             ma20 = float(close.rolling(20).mean().iloc[-1])
             ma60_s = close.rolling(60).mean()
             ma60, ma60_20d_ago = float(ma60_s.iloc[-1]), float(ma60_s.iloc[-21])
@@ -769,7 +812,7 @@ with tab1:
                 and (55 <= rsi <= 73)
             ):
                 init_stop = max(curr_l * 0.99, curr_c - 1.8 * curr_atr, curr_c * 0.945)
-                trail_ref = max(ma20, curr_c - 2.2 * curr_atr)
+                trail_ref = max(ma5, curr_c - 2.0 * curr_atr)
                 label = f"{info['id']} {info['name']} 🚀突破"
                 breakouts.append({
                     "代號": info["id"], "名稱": f"{info['name']} 🚀突破",
@@ -777,7 +820,7 @@ with tab1:
                     "技術位階": f"量比 {vol_ratio:.1f}x / RSI {rsi:.0f}",
                     "現價": f"{curr_c:.1f} ({pct_chg:+.1f}%)",
                     "建議買點": f"{curr_c*0.995:.1f} ~ {curr_c*1.01:.1f}",
-                    "賣點目標": f"{trail_ref:.1f} / {curr_c*1.09:.1f}",
+                    "抱波段賣點": f"守5日線({trail_ref:.1f}) / +10%({curr_c*1.10:.1f})",
                     "雙重防守": f"{init_stop:.1f}",
                     "sort_key": pat_bonus + vol_ratio * 10,
                     "_df": df, "_label": label
@@ -800,25 +843,27 @@ with tab1:
                         "技術位階": f"{'季線共振' if is_conf else 'Fib支撐'} / RSI {rsi:.0f}",
                         "現價": f"{curr_c:.1f} ({pct_chg:+.1f}%)",
                         "建議買點": f"{hit_fib*0.99:.1f} ~ {hit_fib*1.005:.1f}",
-                        "賣點目標": f"{ma20:.1f} / {h60:.1f}",
+                        "抱波段賣點": f"過月線({ma20:.1f})守5日 / 前高({h60:.1f})",
                         "雙重防守": f"{dual_stop:.1f}",
                         "sort_key": pat_bonus + (100 if is_conf else 0) + (50 - rsi),
                         "_df": df, "_label": label
                     })
 
+            # 引擎 C：套用回測結論（空頭自動收緊 RSI<=28，並採用過月線改守5日線之抱波段停利目標）
             if swing > 0:
                 fib786 = h60 - swing * 0.786
                 near_ma120 = abs(curr_c - ma120) / ma120 <= 0.035 or abs(curr_l - ma120) / ma120 <= 0.035
                 near_ma240 = (ma240 is not None and not pd.isna(ma240)) and (abs(curr_c - ma240) / ma240 <= 0.035 or abs(curr_l - ma240) / ma240 <= 0.035)
                 near_fib786 = abs(curr_c - fib786) / fib786 <= 0.030 or abs(curr_l - fib786) / fib786 <= 0.030
 
-                is_oversold = (rsi <= 30.0) or (ma20_bias <= -0.10)
+                eff_rsi_limit = 28.0 if is_bear_market else 30.0
+                is_oversold = (rsi <= eff_rsi_limit) or (ma20_bias <= -0.10)
                 is_stabilizing = (curr_c >= l_prev) or (curr_c > curr_o) or ((min(curr_c, curr_o) - curr_l) > abs(curr_c - curr_o) * 0.8)
 
                 if (near_ma120 or near_ma240 or near_fib786) and is_oversold and is_stabilizing:
                     sup_tag = "年線240MA" if near_ma240 else ("半年線120MA" if near_ma120 else "Fib 0.786")
-                    hard_stop = curr_c * 0.955
-                    target_bounce = min(ma20, curr_c * 1.08)
+                    hard_stop = curr_c * 0.945
+                    target_bounce = curr_c * 1.10
                     label = f"{info['id']} {info['name']} 🧲{sup_tag}"
                     left_buys.append({
                         "代號": info["id"], "名稱": f"{info['name']} 🧲{sup_tag}",
@@ -826,8 +871,8 @@ with tab1:
                         "技術位階": f"RSI {rsi:.0f} / 月乖離 {ma20_bias*100:.1f}%",
                         "現價": f"{curr_c:.1f} ({pct_chg:+.1f}%)",
                         "建議買點": f"{curr_c*0.985:.1f} ~ {curr_c:.1f}",
-                        "賣點目標": f"{target_bounce:.1f} (月線/+8%)",
-                        "雙重防守": f"{hard_stop:.1f} (-4.5%)",
+                        "抱波段賣點": f"過月線({ma20:.1f})守5日 / +10%({target_bounce:.1f})",
+                        "雙重防守": f"{hard_stop:.1f} (-5.5%)",
                         "sort_key": pat_bonus * 2 + abs(ma20_bias) * 100 + (40 - rsi),
                         "_df": df, "_label": label
                     })
@@ -862,7 +907,7 @@ with tab1:
                 unsafe_allow_html=True,
             )
             if items:
-                cols = ["代號", "名稱", "即時型態", "5日法人", "技術位階", "現價", "建議買點", "賣點目標", "雙重防守"]
+                cols = ["代號", "名稱", "即時型態", "5日法人", "技術位階", "現價", "建議買點", "抱波段賣點", "雙重防守"]
                 df_show = pd.DataFrame(items[:top_each])[cols]
                 st.dataframe(df_show, use_container_width=True, hide_index=True)
             else:
@@ -870,8 +915,8 @@ with tab1:
 
         if is_bear_market:
             render_engine_section(
-                f"🧲 引擎 C：左側超跌急跌低接 TOP {top_each}（空頭優先置頂）",
-                "觸及半年線 / 年線 / Fib 0.786 深幅支撐，符合黃金參數（RSI ≤ 30 或月線負乖離 ≤ -10%），出現即時反轉型態自動置頂排序。",
+                f"🧲 引擎 C：左側超跌急跌低接 TOP {top_each}（空頭收緊至 RSI ≤ 28 優先置頂）",
+                "觸及半年線 / 年線 / Fib 0.786 深幅支撐，站上月線後改守 5 日線抱波段，出現即時反轉型態自動置頂排序。",
                 left_buys,
                 "engine-card-amber",
             )
@@ -902,7 +947,7 @@ with tab1:
             )
             render_engine_section(
                 f"🧲 引擎 C：左側超跌急跌低接 TOP {top_each}",
-                "觸及半年線 / 年線 / Fib 0.786 深幅支撐，符合黃金參數（RSI ≤ 30 或月線負乖離 ≤ -10%），出現即時反轉型態自動置頂。",
+                "觸及半年線 / 年線 / Fib 0.786 深幅支撐，站上月線後改守 5 日線抱波段，出現即時反轉型態自動置頂。",
                 left_buys,
                 "engine-card-amber",
             )
@@ -915,31 +960,39 @@ with tab1:
             render_candlestick_chart(sel_df, f"{sel_name} — 現價 {sel_price}")
 
 with tab2:
-    st.subheader("📊 「左側低接策略」2 年歷史勝率回測驗證")
-    st.caption("測試標的池：40 檔台股具代表性半導體、AI 伺服器、IC 設計與電子權值股（已自動扣除台股來回手續費與證交稅共 0.585%）。")
+    st.subheader("📊 「三引擎全天候策略」2 年歷史勝率與抱波段驗證")
+    st.caption("測試標的池：40 檔台股具代表性半導體、AI 伺服器、IC 設計與電子權值股（已自動扣除台股來回手續費與證交稅共 0.585%，大盤空頭自動收緊 RSI ≤ 28）。")
 
     col_bt1, col_bt2, col_bt3 = st.columns(3)
-    bt_mode = col_bt1.selectbox(
-        "策略參數模式",
+    bt_engine = col_bt1.selectbox(
+        "選擇回測策略引擎",
         [
-            "黃金定案版 (RSI≤30 / 負乖離10% / 停損4.5%)",
-            "黃金版＋即時反轉型態 (破底翻/吞噬/晨星/長紅反攻/底部止跌/築底突破)",
-            "保守版 (僅限年線 240MA ＋ 量縮止穩)"
+            "🌐 三引擎全天候組合 (突破 ＋ 共振 ＋ 左側低接)",
+            "🧲 引擎 C：左側超跌低接",
+            "📉 引擎 B：黃金分割＋季線共振",
+            "🚀 引擎 A：V6 強勢突破"
         ],
     )
-    bt_rsi = col_bt2.slider("RSI 超賣門檻 (≤)", 25, 45, 30)
-    bt_bias = col_bt3.slider("月線負乖離門檻 (≥ %)", 5.0, 15.0, 10.0, 0.5)
+    bt_exit = col_bt2.selectbox(
+        "出場停利機制",
+        [
+            "🚀 抱波段移動停利 (突破月線後改守 5 日線)",
+            "🛡️ 保守短打停利 (觸及月線即獲利了結)"
+        ],
+    )
+    bt_rsi = col_bt3.slider("引擎 C RSI 超賣門檻 (≤)", 25, 40, 30)
 
-    col_bt4, col_bt5 = st.columns(2)
-    bt_tp = col_bt4.slider("反彈停利上限 (%)", 5.0, 15.0, 8.0, 0.5)
-    bt_sl = col_bt5.slider("硬停損防守 (%)", 3.0, 8.0, 4.5, 0.5)
+    col_bt4, col_bt5, col_bt6 = st.columns(3)
+    bt_bias = col_bt4.slider("引擎 C 月線負乖離門檻 (≥ %)", 5.0, 15.0, 10.0, 0.5)
+    bt_tp = col_bt5.slider("固定停利上限 (%)", 6.0, 18.0, 10.0, 0.5)
+    bt_sl = col_bt6.slider("硬停損防守 (%)", 3.5, 8.0, 5.5, 0.5)
 
     if st.button("🚀 開始執行 2 年歷史數據回測", type="primary", use_container_width=True):
         with st.spinner("正在下載 40 檔代表性電子股 2 年歷史 K 線並模擬交易中（約需 15～25 秒）..."):
-            bt_df = run_left_side_backtest(bt_mode, bt_rsi, bt_bias, bt_tp, bt_sl)
+            bt_df = run_three_engine_backtest(bt_engine, bt_exit, bt_rsi, bt_bias, bt_tp, bt_sl)
 
         if bt_df is None or bt_df.empty:
-            st.warning("⚠️ 在此嚴格參數下，過去 2 年無觸發任何交易訊號，請適度放寬 RSI 或負乖離門檻。")
+            st.warning("⚠️ 在此嚴格參數下，過去 2 年無觸發任何交易訊號，請適度放寬門檻。")
         else:
             total_trades = len(bt_df)
             win_trades = bt_df[bt_df["淨報酬(%)"] > 0]
@@ -957,6 +1010,15 @@ with tab2:
             m4.metric("賺賠比 (平均賺/賠)", f"{profit_factor:.2f} 倍")
 
             st.write("")
+            st.markdown("#### 🎯 各引擎獨立勝率與報酬拆解")
+            eng_summary = bt_df.groupby("策略引擎").agg(
+                交易次數=("淨報酬(%)", "count"),
+                勝率百分比=("淨報酬(%)", lambda x: round((x > 0).mean() * 100, 1)),
+                平均淨報酬=("淨報酬(%)", lambda x: round(x.mean(), 2)),
+                平均持有天數=("持有天數", lambda x: round(x.mean(), 1)),
+            ).reset_index()
+            st.dataframe(eng_summary, use_container_width=True, hide_index=True)
+
             st.markdown("#### 🌍 大盤多空環境下的表現拆解")
             env_summary = bt_df.groupby("大盤環境").agg(
                 交易次數=("淨報酬(%)", "count"),
@@ -1004,7 +1066,7 @@ with tab3:
     if "watch_codes" not in st.session_state:
         saved_watch = st.query_params.get("watch", "")
         raw_list = [x.strip() for x in saved_watch.split(",") if x.strip()] if saved_watch else [d["代號"] for d in DEFAULT_HOLDINGS]
-        st.session_state["watch_codes"] = [parse_stock_code(x)[0] for x in raw_list if parse_stock_code(x)[0]]
+        st.session_state["watch_codes"] = [parse_stock_code(x) for x in raw_list if parse_stock_code(x)]
 
     rows_out = []
     watch_chart_dict = {}
@@ -1023,7 +1085,6 @@ with tab3:
                 code_to_name[code] = stock_name
 
         label_title = f"{code} {stock_name}".strip()
-
         curr_c = float(df["Close"].iloc[-1])
         prev_c = float(df["Close"].iloc[-2])
         pct_chg = (curr_c - prev_c) / prev_c * 100
