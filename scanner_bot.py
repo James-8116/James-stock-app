@@ -45,6 +45,54 @@ def calculate_atr(df, period=14):
     return tr.rolling(period).mean()
 
 
+def detect_instant_patterns(df):
+    """即時反轉與突破 K 線幾何型態偵測（當天收盤確認，不落後）"""
+    if len(df) < 15:
+        return [], 0
+    o = float(df["Open"].iloc[-1])
+    h = float(df["High"].iloc[-1])
+    l = float(df["Low"].iloc[-1])
+    c = float(df["Close"].iloc[-1])
+
+    o_prev = float(df["Open"].iloc[-2])
+    c_prev = float(df["Close"].iloc[-2])
+    l_prev5 = float(df["Low"].iloc[-6:-1].min())
+
+    body = abs(c - o)
+    lower_shadow = min(c, o) - l
+    upper_shadow = h - max(c, o)
+
+    tags = []
+    bonus = 0
+
+    is_hammer = (lower_shadow >= max(body, c * 0.003) * 1.5) and (upper_shadow <= lower_shadow * 0.4)
+    is_spring = (l < l_prev5) and (c > l_prev5) and (c >= o or is_hammer)
+    if is_spring:
+        tags.append("🔨破底翻")
+        bonus += 35
+    elif is_hammer:
+        tags.append("🔨鎚子止跌")
+        bonus += 25
+
+    if (c_prev < o_prev) and (c > o) and (o <= c_prev * 1.003) and (c >= o_prev):
+        tags.append("🔥多頭吞噬")
+        bonus += 35
+
+    sub12 = df.iloc[-13:-1]
+    if len(sub12) >= 10:
+        first_half_low = float(sub12["Low"].iloc[:6].min())
+        second_half_low = float(sub12["Low"].iloc[6:].min())
+        high_max = float(sub12["High"].max())
+        high_min_peak = float(sub12["High"].rolling(4).max().dropna().min())
+        flat_top = (high_max - high_min_peak) / high_max <= 0.025 if high_max > 0 else False
+        rising_lows = second_half_low > first_half_low * 1.012
+        if flat_top and rising_lows and c >= high_max * 0.995:
+            tags.append("📐上升三角")
+            bonus += 30
+
+    return tags, bonus
+
+
 def get_twii_status(lookback_days=60):
     try:
         df = yf.download("^TWII", period="18mo", progress=False, auto_adjust=True)
@@ -75,7 +123,6 @@ def get_twii_status(lookback_days=60):
 def get_tw_stock_list(token, tech_only=True):
     stock_map = {}
     headers = {"User-Agent": "Mozilla/5.0"}
-    # 1. 上市 TWSE OpenAPI
     try:
         r_twse = requests.get("https://openapi.twse.com.tw/v1/opendata/t187ap03_L", headers=headers, timeout=15)
         if r_twse.status_code == 200:
@@ -90,7 +137,6 @@ def get_tw_stock_list(token, tech_only=True):
     except Exception as e:
         print(f"TWSE OpenAPI Error: {e}")
 
-    # 2. 上櫃 TPEx OpenAPI
     try:
         r_tpex = requests.get("https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O", headers=headers, timeout=15)
         if r_tpex.status_code == 200:
@@ -108,7 +154,6 @@ def get_tw_stock_list(token, tech_only=True):
     if stock_map:
         return stock_map
 
-    # 3. FinMind 備援
     if token:
         try:
             res = requests.get(FINMIND_URL, params={"dataset": "TaiwanStockInfo", "token": token}, timeout=15).json()
@@ -190,6 +235,7 @@ def build_engine_box(title, accent_color, items):
     else:
         for item in items:
             inst_str = f"法人{item['net']:+,}張" if FINMIND_TOKEN else ""
+            pat_str = f"【{item['pat']}】" if item.get("pat") else ""
             rows.append({
                 "type": "box",
                 "layout": "vertical",
@@ -202,7 +248,7 @@ def build_engine_box(title, accent_color, items):
                         "type": "box",
                         "layout": "horizontal",
                         "contents": [
-                            {"type": "text", "text": f"{item['id']} {item['name']}", "weight": "bold", "size": "sm", "color": "#0F172A", "flex": 5},
+                            {"type": "text", "text": f"{item['id']} {item['name']} {pat_str}".strip(), "weight": "bold", "size": "sm", "color": "#0F172A", "flex": 6, "wrap": True},
                             {"type": "text", "text": item["price_str"], "size": "xs", "color": "#DC2626" if "+" in item["price_str"] else "#16A34A", "align": "end", "flex": 4},
                         ],
                     },
@@ -292,7 +338,7 @@ def send_line_flex_message(twii, is_bear, breakouts, rebounds, left_buys):
                         "paddingAll": "14px",
                         "contents": [
                             {"type": "text", "text": "📊 台股 AI 三引擎選股日報", "weight": "bold", "size": "md", "color": "#FFFFFF"},
-                            {"type": "text", "text": f"推播時間：{now_tw} (收盤結算)", "size": "xs", "color": "#E2E8F0", "margin": "xs"},
+                            {"type": "text", "text": f"推播時間：{now_tw} (盤後結算＋即時型態)", "size": "xs", "color": "#E2E8F0", "margin": "xs"},
                         ],
                     },
                     "body": {
@@ -372,7 +418,10 @@ def main():
         ma20_bias = (curr_c - ma20) / ma20
         info = stock_map[t]
 
-        # 引擎 A：V6 突破
+        pat_tags, pat_bonus = detect_instant_patterns(df)
+        pat_str = " ".join(pat_tags)
+
+        # 引擎 A：V6 突破 + 上升三角形加分
         prev_20d_high = float(close.iloc[-21:-1].max())
         box_h, box_l = float(high.iloc[-6:-1].max()), float(low.iloc[-6:-1].min())
         box_range = (box_h - box_l) / box_l if box_l > 0 else 1.0
@@ -391,16 +440,16 @@ def main():
             init_stop = max(curr_l * 0.99, curr_c - 1.8 * curr_atr, curr_c * 0.945)
             trail_ref = max(ma20, curr_c - 2.2 * curr_atr)
             breakouts.append({
-                "id": info["id"], "name": info["name"],
+                "id": info["id"], "name": info["name"], "pat": pat_str,
                 "price_str": f"{curr_c:.1f} ({pct_chg:+.1f}%)",
                 "buy": f"{curr_c*0.995:.1f}~{curr_c*1.01:.1f}",
                 "sell": f"{trail_ref:.1f}/{curr_c*1.09:.1f}",
                 "stop": f"{init_stop:.1f}",
                 "note": f"量比{vol_ratio:.1f}x",
-                "sort_key": vol_ratio,
+                "sort_key": pat_bonus + vol_ratio * 10,
             })
 
-        # 引擎 B：黃金分割＋季線共振
+        # 引擎 B：黃金分割＋季線共振 + 即時反轉型態加分
         h60, l60 = float(high.iloc[-60:].max()), float(low.iloc[-60:].min())
         swing = h60 - l60
         if swing > 0 and (ma60 > ma60_20d_ago):
@@ -411,16 +460,16 @@ def main():
                 is_conf = abs(hit_fib - ma60) / ma60 <= 0.025
                 dual_stop = max(fib786, curr_c * 0.945)
                 rebounds.append({
-                    "id": info["id"], "name": info["name"],
+                    "id": info["id"], "name": info["name"], "pat": pat_str,
                     "price_str": f"{curr_c:.1f} ({pct_chg:+.1f}%)",
                     "buy": f"{hit_fib*0.99:.1f}~{hit_fib*1.005:.1f}",
                     "sell": f"{ma20:.1f}/{h60:.1f}",
                     "stop": f"{dual_stop:.1f}",
                     "note": "🔥季線共振" if is_conf else "📐Fib回測",
-                    "sort_key": (100 if is_conf else 0) + (50 - rsi),
+                    "sort_key": pat_bonus + (100 if is_conf else 0) + (50 - rsi),
                 })
 
-        # 引擎 C：左側超跌低接（回測黃金參數）
+        # 引擎 C：左側超跌低接（回測黃金參數 + 破底翻鎚子/多頭吞噬優先置頂）
         if swing > 0:
             fib786 = h60 - swing * 0.786
             near_ma120 = abs(curr_c - ma120) / ma120 <= 0.035 or abs(curr_l - ma120) / ma120 <= 0.035
@@ -435,13 +484,13 @@ def main():
                 hard_stop = curr_c * 0.955
                 target_bounce = min(ma20, curr_c * 1.08)
                 left_buys.append({
-                    "id": info["id"], "name": info["name"],
+                    "id": info["id"], "name": info["name"], "pat": pat_str,
                     "price_str": f"{curr_c:.1f} ({pct_chg:+.1f}%)",
                     "buy": f"{curr_c*0.985:.1f}~{curr_c:.1f}",
                     "sell": f"{target_bounce:.1f}",
                     "stop": f"{hard_stop:.1f}(-4.5%)",
                     "note": f"🧲{sup_tag}/RSI{rsi:.0f}",
-                    "sort_key": abs(ma20_bias) * 100 + (40 - rsi),
+                    "sort_key": pat_bonus * 2 + abs(ma20_bias) * 100 + (40 - rsi),
                 })
 
     breakouts = sorted(breakouts, key=lambda x: x["sort_key"], reverse=True)[:10]
