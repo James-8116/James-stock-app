@@ -14,11 +14,11 @@ app = Flask(__name__)
 # ================= 環境變數與自選股設定 =================
 LINE_TOKEN = "".join((os.environ.get("LINE_TOKEN") or "").split())
 FINMIND_TOKEN = "".join((os.environ.get("FINMIND_TOKEN") or "").split())
-FINMIND_URL = "https://api.finmindtrade.com/api/v4/data"
-TWSE_STOCK_URL = "https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL"
-TPEX_STOCK_URL = "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_quotes"
-LINE_REPLY_URL = "https://api.line.me/v2/bot/message/reply"
-LINE_PUSH_URL = "https://api.line.me/v2/bot/message/push"
+FINMIND_URL = "https://finmindtrade.com"
+TWSE_STOCK_URL = "https://twse.com.tw"
+TPEX_STOCK_URL = "https://tpex.org.tw"
+LINE_REPLY_URL = "https://line.me"
+LINE_PUSH_URL = "https://line.me"
 
 DEFAULT_WATCHLIST = [
     "2330", "2317", "2454", "2303", "2382",
@@ -57,8 +57,6 @@ load_watchlists()
 
 STOCK_NAME_CACHE = {}
 CACHE_EXPIRE_TS = 0
-
-
 def get_stock_name(stock_id):
     global STOCK_NAME_CACHE, CACHE_EXPIRE_TS
     now_ts = time.time()
@@ -108,7 +106,7 @@ def fetch_realtime_quote(stock_id):
     hdr = {"User-Agent": "Mozilla/5.0"}
     try:
         s = requests.Session()
-        mis_base = "https://mis.twse.com.tw/stock/"
+        mis_base = "https://twse.com.tw"
         s.get(mis_base + "fibest.jsp", headers=hdr, timeout=3)
         r = s.get(
             mis_base + f"api/getStockInfo.jsp?ex_ch=tse_{stock_id}.tw|otc_{stock_id}.tw&json=1&delay=0",
@@ -135,8 +133,6 @@ def fetch_realtime_quote(stock_id):
     except Exception as e:
         print(f"即時報價略過 ({stock_id}): {e}")
     return None
-
-
 def check_inst_buy_5d(stock_id):
     if not FINMIND_TOKEN:
         return None
@@ -177,30 +173,80 @@ def calculate_atr(df, period=14):
     return tr.rolling(period).mean()
 
 
+def detect_chart_patterns(df):
+    """辨識高勝率型態（W底突破、看漲旗型、破底翻、多頭吞噬）與做頭避雷（M頭破頸線）"""
+    buy_tags, sell_tags = [], []
+    if len(df) < 35:
+        return buy_tags, sell_tags
+
+    o, h, l, c = [float(df[k].iloc[-1]) for k in ("Open", "High", "Low", "Close")]
+    op, cp = float(df["Open"].iloc[-2]), float(df["Close"].iloc[-2])
+    lp5 = float(df["Low"].iloc[-6:-1].min())
+    body, l_shd, u_shd = abs(c - o), min(c, o) - l, h - max(c, o)
+    pct = (c - cp) / cp * 100 if cp > 0 else 0.0
+    vs = df["Volume"]
+
+    # 破底翻 / 多頭吞噬
+    is_ham = l_shd >= max(body, c * 0.003) * 1.5 and u_shd <= l_shd * 0.4
+    if l < lp5 and c > lp5 and (c >= o or is_ham):
+        buy_tags.append("破底翻")
+    if cp < op and c > o and o <= cp * 1.003 and c >= op:
+        buy_tags.append("多頭吞噬")
+
+    # W底突破頸線
+    win_w = df.iloc[-35:-1]
+    left_p, right_p = win_w.iloc[:17], win_w.iloc[17:]
+    l1, l1_idx = float(left_p["Low"].min()), left_p["Low"].idxmin()
+    l2, l2_idx = float(right_p["Low"].min()), right_p["Low"].idxmin()
+    mid_df = win_w.loc[l1_idx:l2_idx]
+    if len(mid_df) >= 5 and l1 > 0:
+        neck = float(mid_df["High"].max())
+        v10 = float(vs.iloc[-11:-1].mean())
+        if l2 >= l1 * 0.985 and (neck - l1) / l1 >= 0.045 and cp <= neck * 1.005 and c > neck and c > o and float(vs.iloc[-1]) > v10 * 1.15:
+            buy_tags.append("W底突破")
+
+    # 看漲旗型突破
+    pole_low = float(df["Low"].iloc[-24:-10].min())
+    pole_high = float(df["High"].iloc[-16:-6].max())
+    flag_df = df.iloc[-8:-1]
+    if pole_low > 0 and (pole_high - pole_low) / pole_low >= 0.14 and len(flag_df) >= 6:
+        fh1, fh2 = float(flag_df["High"].iloc[:3].max()), float(flag_df["High"].iloc[-3:].max())
+        fl1, fl2 = float(flag_df["Low"].iloc[:3].min()), float(flag_df["Low"].iloc[-3:].min())
+        if fh2 < fh1 and fl2 <= fl1 and fl2 > pole_low + (pole_high - pole_low) * 0.45 and float(flag_df["Volume"].mean()) < float(df["Volume"].iloc[-20:-8].mean()) * 0.85 and c > fh2 and c > o and pct >= 2.0:
+            buy_tags.append("看漲旗型")
+
+    # M頭破頸線避雷
+    h1, h1_idx = float(left_p["High"].max()), left_p["High"].idxmax()
+    h2, h2_idx = float(right_p["High"].max()), right_p["High"].idxmax()
+    mid_m = win_w.loc[h1_idx:h2_idx]
+    if len(mid_m) >= 5 and h1 > 0:
+        m_neck = float(mid_m["Low"].min())
+        if abs(h1 - h2) / h1 <= 0.035 and (h1 - m_neck) / h1 >= 0.05 and cp >= m_neck and c < m_neck and c < o:
+            sell_tags.append("M頭破頸線")
+
+    return buy_tags, sell_tags
 def run_v6_backtest(df):
-    """引擎 A：V6 順勢箱型突破 2 年回測"""
+    """引擎 A：順勢突破 2 年回測（收盤確認停損＋+4.5%移動保本＋沿5日線抱波段）"""
     if len(df) < 130:
         return 0, 0.0, 0.0
     close, open_p, high, low, vol = df["Close"], df["Open"], df["High"], df["Low"], df["Volume"]
-    ma20, ma60, ma120 = close.rolling(20).mean(), close.rolling(60).mean(), close.rolling(120).mean()
+    ma5, ma20, ma60, ma120 = close.rolling(5).mean(), close.rolling(20).mean(), close.rolling(60).mean(), close.rolling(120).mean()
     vol_ma5 = vol.rolling(5).mean()
     rsi = calculate_rsi(close, 14)
-    atr = calculate_atr(df, 14)
 
     trades = []
-    in_pos, entry_p, stop_p, highest_p = False, 0.0, 0.0, 0.0
+    in_pos, entry_p, stop_p, be_armed, above_m20, hold_days = False, 0.0, 0.0, False, False, 0
     fee = 0.00585
 
     for i in range(122, len(df) - 1):
         c, o, l, h = float(close.iloc[i]), float(open_p.iloc[i]), float(low.iloc[i]), float(high.iloc[i])
         c_prev = float(close.iloc[i - 1])
         v, v_ma5 = float(vol.iloc[i]), float(vol_ma5.iloc[i])
-        m20, m60, m120 = float(ma20.iloc[i]), float(ma60.iloc[i]), float(ma120.iloc[i])
+        m5, m20, m60, m120 = float(ma5.iloc[i]), float(ma20.iloc[i]), float(ma60.iloc[i]), float(ma120.iloc[i])
         m60_20d_ago = float(ma60.iloc[i - 20])
         r = float(rsi.iloc[i])
-        curr_atr = float(atr.iloc[i])
 
-        if pd.isna(curr_atr) or m60_20d_ago <= 0 or m60 <= 0:
+        if m60_20d_ago <= 0 or m60 <= 0:
             continue
 
         prev_20d_high = float(close.iloc[i - 20 : i].max())
@@ -210,28 +256,42 @@ def run_v6_backtest(df):
         ma60_bias = (c - m60) / m60
 
         if not in_pos:
-            is_strong_trend = (c > m20 > m60 > m120) and ((m60 - m60_20d_ago) / m60_20d_ago >= 0.025) and (ma60_bias <= 0.20)
-            is_tight_box = box_range <= 0.085
+            is_strong_trend = (c > m20 > m60 > m120) and ((m60 - m60_20d_ago) / m60_20d_ago >= 0.015) and (ma60_bias <= 0.22)
+            is_tight_box = box_range <= 0.095
             body = c - o
             upper_shadow = h - c
             pct_chg = (c - c_prev) / c_prev
             is_clean_breakout = (
-                (c > prev_20d_high) and (body > 0) and (upper_shadow <= body * 0.35)
-                and (0.02 <= pct_chg <= 0.08) and (v > v_ma5 * 1.25) and (55 <= r <= 73)
+                (c > prev_20d_high) and (body > 0) and (upper_shadow <= body * 0.45)
+                and (0.018 <= pct_chg <= 0.09) and (v > v_ma5 * 1.20) and (52 <= r <= 76)
             )
             if is_strong_trend and is_tight_box and is_clean_breakout:
                 in_pos = True
                 entry_p = c
-                highest_p = c
-                stop_p = max(l * 0.99, c - 1.8 * curr_atr, c * 0.945)
+                stop_p = c * 0.935
+                be_armed = False
+                above_m20 = True
+                hold_days = 0
         else:
-            highest_p = max(highest_p, h)
-            trailing_stop = max(stop_p, highest_p - 2.2 * curr_atr)
-            if l <= trailing_stop:
-                exit_p = min(o, trailing_stop)
-                trades.append(((exit_p - entry_p) / entry_p - fee) * 100)
+            hold_days += 1
+            if h >= entry_p * 1.045:
+                be_armed = True
+            if c > m20:
+                above_m20 = True
+
+            if h >= entry_p * 1.12:
+                trades.append(((max(o, entry_p * 1.12) - entry_p) / entry_p - fee) * 100)
                 in_pos = False
-            elif c < m20:
+            elif above_m20 and c < m5 and c >= entry_p * 1.015:
+                trades.append(((c - entry_p) / entry_p - fee) * 100)
+                in_pos = False
+            elif be_armed and c <= max(entry_p * 1.015, m5):
+                trades.append(((max(c, entry_p * 1.015) - entry_p) / entry_p - fee) * 100)
+                in_pos = False
+            elif l <= entry_p * 0.895:
+                trades.append(((min(o, entry_p * 0.895) - entry_p) / entry_p - fee) * 100)
+                in_pos = False
+            elif c <= stop_p or hold_days >= 18:
                 trades.append(((c - entry_p) / entry_p - fee) * 100)
                 in_pos = False
 
@@ -239,25 +299,23 @@ def run_v6_backtest(df):
         return 0, 0.0, 0.0
     wins = [t for t in trades if t > 0]
     return len(trades), len(wins) / len(trades) * 100, sum(trades) / len(trades)
-
-
 def run_fib_rebound_backtest(df):
-    """引擎 B：黃金分割 (0.500 / 0.618) 止跌搶反彈 2 年回測"""
+    """引擎 B：黃金分割共振 2 年回測（+4.5%移動保本＋觸及月線/5日線移動停利＋收盤停損）"""
     if len(df) < 70:
         return 0, 0.0, 0.0
     close, open_p, high, low = df["Close"], df["Open"], df["High"], df["Low"]
+    ma5 = close.rolling(5).mean()
     ma20 = close.rolling(20).mean()
     ma60 = close.rolling(60).mean()
     rsi = calculate_rsi(close, 14)
 
     trades = []
-    in_pos, entry_p, stop_p, target_p = False, 0.0, 0.0, 0.0
-    hold_days = 0
+    in_pos, entry_p, stop_p, be_armed, hold_days = False, 0.0, 0.0, False, 0
     fee = 0.00585
 
     for i in range(62, len(df) - 1):
         c, o, l, h = float(close.iloc[i]), float(open_p.iloc[i]), float(low.iloc[i]), float(high.iloc[i])
-        m20 = float(ma20.iloc[i])
+        m5, m20 = float(ma5.iloc[i]), float(ma20.iloc[i])
         m60, m60_prev = float(ma60.iloc[i]), float(ma60.iloc[i - 20])
         r, r_prev = float(rsi.iloc[i]), float(rsi.iloc[i - 1])
         h60, l60 = float(high.iloc[i - 60 : i].max()), float(low.iloc[i - 60 : i].min())
@@ -268,29 +326,35 @@ def run_fib_rebound_backtest(df):
                 continue
             fib500 = h60 - swing * 0.500
             fib618 = h60 - swing * 0.618
-            fib786 = h60 - swing * 0.786
 
-            hit_fib = (abs(l - fib500) / fib500 <= 0.025) or (abs(l - fib618) / fib618 <= 0.025)
+            hit_fib = (abs(l - fib500) / fib500 <= 0.025) or (abs(l - fib618) / fib618 <= 0.025) or (abs(c - fib500) / fib500 <= 0.025) or (abs(c - fib618) / fib618 <= 0.025)
             lower_shadow = min(c, o) - l
-            is_stop_drop = (r <= 44) and (r >= r_prev - 1.0 or lower_shadow > abs(c - o) * 0.7)
+            is_stop_drop = (r <= 45) and (r > r_prev) and (c >= m5 * 0.99 or lower_shadow > abs(c - o) * 0.6 or c > o)
 
-            if hit_fib and is_stop_drop and m20 > c * 1.02:
+            if hit_fib and is_stop_drop:
                 in_pos = True
                 entry_p = c
-                stop_p = max(fib786, c * 0.945)
-                target_p = m20
+                stop_p = c * 0.935
+                be_armed = False
                 hold_days = 0
         else:
             hold_days += 1
-            if l <= stop_p:
-                exit_p = min(o, stop_p)
-                trades.append(((exit_p - entry_p) / entry_p - fee) * 100)
+            if h >= entry_p * 1.045:
+                be_armed = True
+
+            if h >= entry_p * 1.12:
+                trades.append(((max(o, entry_p * 1.12) - entry_p) / entry_p - fee) * 100)
                 in_pos = False
-            elif h >= target_p:
-                exit_p = max(o, target_p)
-                trades.append(((exit_p - entry_p) / entry_p - fee) * 100)
+            elif h >= m20 and m20 >= entry_p * 1.018:
+                trades.append(((m20 - entry_p) / entry_p - fee) * 100)
                 in_pos = False
-            elif hold_days >= 12:
+            elif be_armed and c <= max(entry_p * 1.015, m5):
+                trades.append(((max(c, entry_p * 1.015) - entry_p) / entry_p - fee) * 100)
+                in_pos = False
+            elif l <= entry_p * 0.895:
+                trades.append(((min(o, entry_p * 0.895) - entry_p) / entry_p - fee) * 100)
+                in_pos = False
+            elif c <= stop_p or hold_days >= 18:
                 trades.append(((c - entry_p) / entry_p - fee) * 100)
                 in_pos = False
 
@@ -298,29 +362,28 @@ def run_fib_rebound_backtest(df):
         return 0, 0.0, 0.0
     wins = [t for t in trades if t > 0]
     return len(trades), len(wins) / len(trades) * 100, sum(trades) / len(trades)
-
-
 def run_left_oversold_backtest(df):
-    """引擎 C：左側超跌低接 2 年回測（黃金參數：RSI <= 30 或 月線負乖離 <= -10%，硬停損 -4.5%）"""
-    if len(df) < 250:
+    """引擎 C：高勝率左側超跌低接 2 年回測（站上5日線＋RSI勾頭＋年線趨勢保護＋+4.5%移動保本＋收盤停損）"""
+    if len(df) < 265:
         return 0, 0.0, 0.0
     close, open_p, high, low = df["Close"], df["Open"], df["High"], df["Low"]
+    ma5 = close.rolling(5).mean()
     ma20 = close.rolling(20).mean()
     ma120 = close.rolling(120).mean()
     ma240 = close.rolling(240).mean()
     rsi = calculate_rsi(close, 14)
 
     trades = []
-    in_pos, entry_p, stop_p, target_p = False, 0.0, 0.0, 0.0
-    hold_days = 0
+    in_pos, entry_p, stop_p, be_armed, hold_days = False, 0.0, 0.0, False, 0
     fee = 0.00585
 
-    for i in range(245, len(df) - 1):
+    for i in range(262, len(df) - 1):
         c, o, l, h = float(close.iloc[i]), float(open_p.iloc[i]), float(low.iloc[i]), float(high.iloc[i])
         l_prev = float(low.iloc[i - 1])
-        m20, m120, m240 = float(ma20.iloc[i]), float(ma120.iloc[i]), float(ma240.iloc[i])
-        r = float(rsi.iloc[i])
-        if pd.isna(m240) or pd.isna(r) or m20 <= 0:
+        m5, m20, m120, m240 = float(ma5.iloc[i]), float(ma20.iloc[i]), float(ma120.iloc[i]), float(ma240.iloc[i])
+        m240_prev = float(ma240.iloc[i - 20])
+        r, r_prev = float(rsi.iloc[i]), float(rsi.iloc[i - 1])
+        if pd.isna(m240) or pd.isna(m240_prev) or pd.isna(r) or m20 <= 0:
             continue
 
         h60, l60 = float(high.iloc[i - 59 : i + 1].max()), float(low.iloc[i - 59 : i + 1].min())
@@ -333,23 +396,33 @@ def run_left_oversold_backtest(df):
             near_fib786 = fib786 > 0 and (abs(c - fib786) / fib786 <= 0.030 or abs(l - fib786) / fib786 <= 0.030)
             ma20_bias = (c - m20) / m20
             is_oversold = (r <= 30.0) or (ma20_bias <= -0.10)
-            is_stab = (c >= l_prev) or (c > o) or ((min(c, o) - l) > abs(c - o) * 0.8)
+            is_right_turn = (c > m5) and (r > r_prev) and (c >= l_prev or c > o)
+            long_term_ok = m240 >= m240_prev * 0.995
 
-            if (near_ma120 or near_ma240 or near_fib786) and is_oversold and is_stab:
+            if (near_ma120 or near_ma240 or near_fib786) and is_oversold and is_right_turn and long_term_ok:
                 in_pos = True
                 entry_p = c
-                stop_p = c * 0.955
-                target_p = min(m20, c * 1.08)
+                stop_p = c * 0.935
+                be_armed = False
                 hold_days = 0
         else:
             hold_days += 1
-            if l <= stop_p:
-                trades.append(((stop_p - entry_p) / entry_p - fee) * 100)
+            if h >= entry_p * 1.045:
+                be_armed = True
+
+            if h >= entry_p * 1.12:
+                trades.append(((max(o, entry_p * 1.12) - entry_p) / entry_p - fee) * 100)
                 in_pos = False
-            elif h >= target_p:
-                trades.append(((target_p - entry_p) / entry_p - fee) * 100)
+            elif h >= m20 and m20 >= entry_p * 1.018:
+                trades.append(((m20 - entry_p) / entry_p - fee) * 100)
                 in_pos = False
-            elif hold_days >= 15:
+            elif be_armed and c <= max(entry_p * 1.015, m5):
+                trades.append(((max(c, entry_p * 1.015) - entry_p) / entry_p - fee) * 100)
+                in_pos = False
+            elif l <= entry_p * 0.895:
+                trades.append(((min(o, entry_p * 0.895) - entry_p) / entry_p - fee) * 100)
+                in_pos = False
+            elif c <= stop_p or hold_days >= 18:
                 trades.append(((c - entry_p) / entry_p - fee) * 100)
                 in_pos = False
 
@@ -357,8 +430,6 @@ def run_left_oversold_backtest(df):
         return 0, 0.0, 0.0
     wins = [t for t in trades if t > 0]
     return len(trades), len(wins) / len(trades) * 100, sum(trades) / len(trades)
-
-
 def analyze_single_stock_v6(stock_id, include_backtest=True, include_inst=True):
     df = yf.download(f"{stock_id}.TW", period="2y", progress=False, auto_adjust=True)
     if df.empty:
@@ -403,6 +474,7 @@ def analyze_single_stock_v6(stock_id, include_backtest=True, include_inst=True):
 
     name = get_stock_name(stock_id)
     inst_5d = check_inst_buy_5d(stock_id) if include_inst else None
+    buy_tags, sell_tags = detect_chart_patterns(df)
 
     close, open_p, high, low, vol = df["Close"], df["Open"], df["High"], df["Low"], df["Volume"]
     curr_c, c_prev = float(close.iloc[-1]), float(close.iloc[-2])
@@ -410,14 +482,15 @@ def analyze_single_stock_v6(stock_id, include_backtest=True, include_inst=True):
     curr_o, curr_h, curr_l = float(open_p.iloc[-1]), float(high.iloc[-1]), float(low.iloc[-1])
     pct_chg = (curr_c - c_prev) / c_prev * 100
 
+    ma5 = float(close.rolling(5).mean().iloc[-1])
     ma20 = float(close.rolling(20).mean().iloc[-1])
     ma60_s = close.rolling(60).mean()
     ma60, ma60_20d_ago = float(ma60_s.iloc[-1]), float(ma60_s.iloc[-21])
     ma120 = float(close.rolling(120).mean().iloc[-1])
     ma240 = float(close.rolling(240).mean().iloc[-1]) if len(df) >= 240 else None
+    ma240_20d_ago = float(close.rolling(240).mean().iloc[-21]) if len(df) >= 261 else None
     rsi_s = calculate_rsi(close, 14)
     rsi, prev_rsi = float(rsi_s.iloc[-1]), float(rsi_s.iloc[-2])
-    curr_atr = float(calculate_atr(df, 14).iloc[-1])
 
     vol_ma5 = float(vol.rolling(5).mean().iloc[-1])
     curr_v = float(vol.iloc[-1])
@@ -437,39 +510,44 @@ def analyze_single_stock_v6(stock_id, include_backtest=True, include_inst=True):
     fib500 = h60 - swing * 0.500
     fib618 = h60 - swing * 0.618
     fib786 = h60 - swing * 0.786
-
-    # 引擎 A 檢核
-    c1_trend = (curr_c > ma20 > ma60 > ma120) and (ma60_slope >= 2.5) and (ma60_bias <= 20.0)
-    c2_box = box_range <= 8.5
+    # 引擎 A 檢核（含 W底突破 / 看漲旗型 放寬箱型限制，且排除 M頭破頸線）
+    has_bull_pat = any(k in buy_tags for k in ("W底突破", "看漲旗型"))
+    c1_trend = (curr_c > ma20 > ma60 > ma120) and (ma60_slope >= 1.5) and (ma60_bias <= 22.0)
+    c2_box = (box_range <= 9.5) or has_bull_pat
     body = curr_c - curr_o
     upper_shadow = curr_h - curr_c
-    c3_clean_k = (body > 0) and (upper_shadow <= body * 0.35) and (2.0 <= pct_chg <= 8.0)
-    c4_break = (curr_c > prev_20d_high) and (vol_ratio >= 1.25) and (55 <= rsi <= 73)
-    is_v6_pass = c1_trend and c2_box and c3_clean_k and c4_break
+    c3_clean_k = (body > 0) and (upper_shadow <= body * 0.45) and (1.8 <= pct_chg <= 9.0)
+    c4_break = (curr_c > prev_20d_high) and (vol_ratio >= 1.20) and (52 <= rsi <= 76)
+    is_v6_pass = c1_trend and c2_box and c3_clean_k and c4_break and (not sell_tags)
 
-    # 引擎 B 檢核
+    # 引擎 B 檢核（黃金分割＋季線向上＋RSI勾頭＋止跌確認）
     near_fib500 = abs(curr_c - fib500) / fib500 <= 0.025 or abs(curr_l - fib500) / fib500 <= 0.025
     near_fib618 = abs(curr_c - fib618) / fib618 <= 0.025 or abs(curr_l - fib618) / fib618 <= 0.025
     lower_shadow = min(curr_c, curr_o) - curr_l
     is_rebound_ready = (
         (ma60 > ma60_20d_ago)
         and (near_fib500 or near_fib618)
-        and (rsi <= 44)
-        and (rsi >= prev_rsi - 1.0 or lower_shadow > abs(body) * 0.7)
+        and (rsi <= 45)
+        and (rsi > prev_rsi)
+        and (curr_c >= ma5 * 0.99 or lower_shadow > abs(body) * 0.6 or curr_c > curr_o)
+        and (not sell_tags)
     )
 
-    # 引擎 C 檢核
+    # 引擎 C 檢核（高勝率左側超跌低接：站上5日線＋RSI勾頭＋年線長期趨勢保護）
     near_ma120 = abs(curr_c - ma120) / ma120 <= 0.035 or abs(curr_l - ma120) / ma120 <= 0.035
     near_ma240 = (ma240 is not None and not pd.isna(ma240)) and (
         abs(curr_c - ma240) / ma240 <= 0.035 or abs(curr_l - ma240) / ma240 <= 0.035
     )
     near_fib786 = abs(curr_c - fib786) / fib786 <= 0.030 or abs(curr_l - fib786) / fib786 <= 0.030
     is_oversold = (rsi <= 30.0) or (ma20_bias <= -10.0)
-    is_stabilizing = (curr_c >= l_prev) or (curr_c > curr_o) or (lower_shadow > abs(body) * 0.8)
-    is_left_buy_ready = (near_ma120 or near_ma240 or near_fib786) and is_oversold and is_stabilizing
+    is_right_turn = (curr_c > ma5) and (rsi > prev_rsi) and (curr_c >= l_prev or curr_c > curr_o)
+    long_term_ok = True if (ma240_20d_ago is None or pd.isna(ma240_20d_ago) or ma240 is None or pd.isna(ma240)) else (ma240 >= ma240_20d_ago * 0.995)
+    is_left_buy_ready = (near_ma120 or near_ma240 or near_fib786) and is_oversold and is_right_turn and long_term_ok and (not sell_tags)
 
-    init_stop = max(curr_l * 0.99, curr_c - 1.8 * curr_atr, curr_c * 0.945)
-    trail_ref = max(ma20, curr_c - 2.2 * curr_atr)
+    close_stop = curr_c * 0.935
+    be_trigger = curr_c * 1.045
+    be_lock = curr_c * 1.015
+    trail_5ma = max(ma5, be_lock)
 
     if include_backtest:
         v6_cnt, v6_win, v6_ret = run_v6_backtest(df)
@@ -477,44 +555,51 @@ def analyze_single_stock_v6(stock_id, include_backtest=True, include_inst=True):
         left_cnt, left_win, left_ret = run_left_oversold_backtest(df)
 
         if is_v6_pass or (v6_cnt > 0 and curr_c >= ma20):
-            bt_label = f"V6突破回測 {v6_cnt}次｜勝率 {v6_win:.0f}%｜均報 {v6_ret:+.1f}%"
+            bt_label = f"順勢突破回測 {v6_cnt}次｜勝率 {v6_win:.0f}%｜均報 {v6_ret:+.1f}%"
         elif is_left_buy_ready and left_cnt > 0:
-            bt_label = f"左側超跌回測 {left_cnt}次｜勝率 {left_win:.0f}%｜均報 {left_ret:+.1f}%"
+            bt_label = f"超跌低接回測 {left_cnt}次｜勝率 {left_win:.0f}%｜均報 {left_ret:+.1f}%"
         elif reb_cnt > 0:
-            bt_label = f"黃金分割反彈回測 {reb_cnt}次｜勝率 {reb_win:.0f}%｜均報 {reb_ret:+.1f}%"
+            bt_label = f"黃金共振回測 {reb_cnt}次｜勝率 {reb_win:.0f}%｜均報 {reb_ret:+.1f}%"
         elif left_cnt > 0:
-            bt_label = f"左側超跌回測 {left_cnt}次｜勝率 {left_win:.0f}%｜均報 {left_ret:+.1f}%"
+            bt_label = f"超跌低接回測 {left_cnt}次｜勝率 {left_win:.0f}%｜均報 {left_ret:+.1f}%"
         else:
             bt_label = "近 2 年無完全吻合之波段訊號"
     else:
         bt_label = ""
 
-    if is_v6_pass:
+    pat_suffix = f"（型態：{'、'.join(buy_tags)}）" if buy_tags else ""
+
+    if sell_tags:
+        mode = "WAIT"
+        short_tag = "⚠️做頭警示"
+        action_summary = f"⚠️ 警示：偵測到【{'、'.join(sell_tags)}】做頭轉弱訊號，建議觀望或減碼！"
+        buy_advice = f"暫停追高，靜待回測 {fib618:.1f} 元止跌"
+        sell_advice = f"若持有，反彈不過月線 {ma20:.1f} 元建議獲利了結"
+        stop_advice = f"收盤跌破 {close_stop:.1f} 元嚴格停損"
+    elif is_v6_pass:
         mode = "BREAKOUT"
-        short_tag = "🚀V6突破"
-        action_summary = "🚀 符合 V6 順勢突破！多頭點火可順勢進場。"
+        short_tag = "🚀順勢突破"
+        action_summary = f"🚀 符合順勢突破買點！{pat_suffix}多頭點火可順勢進場。"
         buy_advice = f"{curr_c * 0.995:.1f} ~ {curr_c * 1.01:.1f} 元（突破確認區）"
-        sell_advice = f"波段不設限，跌破 {trail_ref:.1f} 元再移動停利"
-        stop_advice = f"持股破 {init_stop:.1f} 元停損；空手若跌破後「站回 {init_stop:.1f} 元」可抓破底翻買點"
+        sell_advice = f"漲逾 {be_trigger:.1f} (+4.5%) 啟動保本，沿 5日線 ({trail_5ma:.1f}) 抱波段"
+        stop_advice = f"收盤價跌破 {close_stop:.1f} 元 (-6.5%) 停損（防盤中洗盤）"
     elif is_left_buy_ready:
         mode = "LEFT_BUY"
-        short_tag = "🧲左側低接"
+        short_tag = "🧲超跌低接"
         sup_lvl = "年線 240MA" if near_ma240 else ("半年線 120MA" if near_ma120 else "Fib 0.786 深水區")
-        left_stop = curr_c * 0.955
-        target_bounce = min(ma20, curr_c * 1.08)
-        action_summary = f"🧲 觸及 {sup_lvl} 且達極度超賣（RSI {rsi:.0f} / 月乖離 {ma20_bias:.1f}%），符合左側低接買點！"
+        action_summary = f"🧲 觸及 {sup_lvl} 且站上 5 日線＋RSI 勾頭確認止跌！{pat_suffix}"
         buy_advice = f"{curr_c * 0.985:.1f} ~ {curr_c:.1f} 元（分批左側低接）"
-        sell_advice = f"反彈目標先看 {target_bounce:.1f} 元（月線 / +8% 停利）"
-        stop_advice = f"嚴守 -4.5% 硬停損（跌破 {left_stop:.1f} 元無條件出場）"
+        sell_advice = f"觸月線 {ma20:.1f} 元落袋；或漲逾 {be_trigger:.1f} (+4.5%) 守 5日線 ({trail_5ma:.1f})"
+        stop_advice = f"收盤價跌破 {close_stop:.1f} 元 (-6.5%) 停損（盤中極端 -10.5% 保護）"
     elif is_rebound_ready:
         mode = "REBOUND"
         short_tag = "📐黃金反彈"
         hit_lvl = "0.618 黃金深水區" if near_fib618 else "0.500 半山腰支撐"
-        reb_stop = max(fib786, curr_c * 0.945)
-        action_summary = f"📐 觸及 {hit_lvl} 且季線向上止跌，可輕倉搶反彈！"
+        reb_stop = max(fib786, close_stop)
+        action_summary = f"📐 觸及 {hit_lvl} 且季線向上、RSI 勾頭止跌！{pat_suffix}"
         buy_advice = f"{curr_l:.1f} ~ {curr_c:.1f} 元（貼近黃金支撐低接）"
-        sell_advice = f"短線反彈先看月線 {ma20:.1f} 元（空間 {(ma20 - curr_c) / curr_c * 100:+.1f}%）"
-        stop_advice = f"持股破 {reb_stop:.1f} 元停損；空手若跌破後「站回 {reb_stop:.1f} 元」可抓破底翻買點"
+        sell_advice = f"觸月線 {ma20:.1f} 元落袋；或漲逾 {be_trigger:.1f} (+4.5%) 守 5日線 ({trail_5ma:.1f})"
+        stop_advice = f"收盤價跌破 {reb_stop:.1f} 元停損；空手跌破站回可抓破底翻"
     else:
         mode = "WAIT"
         short_tag = "⏳觀望"
@@ -525,12 +610,12 @@ def analyze_single_stock_v6(stock_id, include_backtest=True, include_inst=True):
             next_fib_txt = f"0.618 支撐 {fib618:.1f} 元"
             reb_stop = fib786
         else:
-            next_fib_txt = f"0.786 極限支撐 {fib786:.1f} 元（左側超賣觀察區）"
-            reb_stop = curr_c * 0.955
-        action_summary = "⏳ 處於半空中間位置，建議等「拉回支撐」或「超賣止穩訊號」。"
+            next_fib_txt = f"0.786 極限支撐 {fib786:.1f} 元（等站上 5日線 {ma5:.1f}）"
+            reb_stop = close_stop
+        action_summary = f"⏳ 尚未滿足止跌／突破共振條件，建議耐心等待。{pat_suffix}"
         buy_advice = f"低接等 {next_fib_txt}；追強等站上 {prev_20d_high:.1f} 元"
-        sell_advice = f"若持有，反彈靠近月線 {ma20:.1f} 元可先減碼調節"
-        stop_advice = f"持股破 {reb_stop:.1f} 元停損；空手若跌破後「站回 {reb_stop:.1f} 元」可抓破底翻買點"
+        sell_advice = f"若持有，觸及月線 {ma20:.1f} 元可先分批落袋"
+        stop_advice = f"收盤價跌破 {reb_stop:.1f} 元停損（防盤中下影線洗盤）"
 
     return {
         "id": stock_id, "name": name, "inst_5d": inst_5d, "mode": mode, "short_tag": short_tag,
@@ -544,13 +629,11 @@ def analyze_single_stock_v6(stock_id, include_backtest=True, include_inst=True):
         "bt_label": bt_label, "action_summary": action_summary,
         "buy_advice": buy_advice, "sell_advice": sell_advice, "stop_advice": stop_advice
     }
-
-
 def build_stock_reply_card(s, in_watchlist=False):
     if s["mode"] == "BREAKOUT":
-        header_bg, status_title, title_color = "#B91C1C", "🚀 符合 V6 順勢突破買點！", "#FDE047"
+        header_bg, status_title, title_color = "#B91C1C", "🚀 符合順勢突破買點（含旗型/W底）！", "#FDE047"
     elif s["mode"] == "LEFT_BUY":
-        header_bg, status_title, title_color = "#B45309", "🧲 符合左側超跌低接買點（黃金參數）！", "#FEF08A"
+        header_bg, status_title, title_color = "#B45309", "🧲 符合高勝率超跌止跌買點！", "#FEF08A"
     elif s["mode"] == "REBOUND":
         header_bg, status_title, title_color = "#0F766E", "📐 黃金分割支撐止跌（搶反彈訊號）", "#99F6E4"
     else:
@@ -615,7 +698,7 @@ def build_stock_reply_card(s, in_watchlist=False):
                         {"type": "text", "text": s["action_summary"], "size": "md", "weight": "bold", "color": "#0F172A", "wrap": True},
                         {"type": "text", "text": f"🟢 買進：{s['buy_advice']}", "size": "sm", "color": "#1E40AF", "weight": "bold", "margin": "md", "wrap": True},
                         {"type": "text", "text": f"🔴 停利：{s['sell_advice']}", "size": "sm", "color": "#B91C1C", "weight": "bold", "margin": "sm", "wrap": True},
-                        {"type": "text", "text": f"🛡️ 防守/低接：{s['stop_advice']}", "size": "sm", "color": "#15803D", "weight": "bold", "margin": "sm", "wrap": True},
+                        {"type": "text", "text": f"🛡️ 防守/停損：{s['stop_advice']}", "size": "sm", "color": "#15803D", "weight": "bold", "margin": "sm", "wrap": True},
                     ]
                 },
                 {"type": "separator", "margin": "md"},
@@ -635,10 +718,10 @@ def build_stock_reply_card(s, in_watchlist=False):
                     ]
                 },
                 {"type": "separator", "margin": "lg"},
-                {"type": "text", "text": "📋 V6 順勢突破條件檢核：", "size": "sm", "weight": "bold", "color": "#475569", "margin": "md"},
+                {"type": "text", "text": "📋 順勢突破條件檢核：", "size": "sm", "weight": "bold", "color": "#475569", "margin": "md"},
                 {"type": "text", "text": f"{check_icon(s['c1'])} 四線多頭＋季線斜率 ({s['ma60_slope']:+.1f}% / 乖離 {s['ma60_bias']:.1f}%)", "size": "sm", "margin": "sm", "color": "#334155", "wrap": True},
-                {"type": "text", "text": f"{check_icon(s['c2'])} 前5日箱型壓縮震幅 ({s['box_range']:.1f}% / 需<=8.5%)", "size": "sm", "margin": "xs", "color": "#334155", "wrap": True},
-                {"type": "text", "text": f"{check_icon(s['c3'])} 實體飽滿紅K防隔日沖 (漲幅2~8%無長上影)", "size": "sm", "margin": "xs", "color": "#334155", "wrap": True},
+                {"type": "text", "text": f"{check_icon(s['c2'])} 箱型壓縮 ({s['box_range']:.1f}%<=9.5%) 或旗型/W底", "size": "sm", "margin": "xs", "color": "#334155", "wrap": True},
+                {"type": "text", "text": f"{check_icon(s['c3'])} 實體飽滿紅K防隔日沖 (漲幅1.8~9%)", "size": "sm", "margin": "xs", "color": "#334155", "wrap": True},
                 {"type": "text", "text": f"{check_icon(s['c4'])} 突破20日高 {s['break_lvl']:.1f} ＋ 出量 ({s['vol_ratio']:.1f}x)", "size": "sm", "margin": "xs", "color": "#334155", "wrap": True},
             ]
         },
@@ -651,8 +734,6 @@ def build_stock_reply_card(s, in_watchlist=False):
         }
     }
     return {"type": "flex", "altText": f"{s['id']} {s['name']} 三引擎診斷報告", "contents": bubble}
-
-
 def scan_watchlist(stock_ids):
     """併發掃描多檔自選股並依訊號優先度排序"""
     if not stock_ids:
@@ -674,8 +755,6 @@ def scan_watchlist(stock_ids):
                 print(f"掃描 {future_map[fut]} 失敗: {e}")
     results.sort(key=lambda x: (priority.get(x["mode"], 9), -x["pct"]))
     return results
-
-
 def build_watchlist_scan_card(results, title_text="📋 自選股三引擎快篩總覽"):
     """組裝自選股清單掃描的 Flex Message 卡片（點擊任一檔可直接查詢詳細診斷）"""
     now_tw = (datetime.utcnow() + timedelta(hours=8)).strftime("%m/%d %H:%M")
@@ -773,8 +852,6 @@ def build_watchlist_scan_card(results, title_text="📋 自選股三引擎快篩
         }
     }
     return {"type": "flex", "altText": f"{title_text}（觸發 {len(triggered)} 檔）", "contents": bubble}
-
-
 def format_watchlist_summary(wl):
     if not wl:
         return "📭 你的自選股清單目前是空的。\n輸入「新增 2330 2303」可加入股票，或輸入「重設自選」恢復預設清單。"
@@ -811,8 +888,6 @@ def send_line_reply(reply_token, user_id, messages):
             timeout=15
         )
         print("LINE Push 備援結果：", r2.status_code, r2.text)
-
-
 @app.route("/callback", methods=["POST"])
 def callback():
     body = request.get_json(silent=True)
@@ -901,7 +976,6 @@ def callback():
                     msg = {"type": "text", "text": "\n".join(parts)}
                 send_line_reply(reply_token, user_id, [msg])
                 continue
-
             # 指令 F：掃描個人自選股清單
             if re.fullmatch(r"(掃描|自選|自選股|快篩|watchlist|scan)", user_text, re.IGNORECASE):
                 print(f"執行自選股掃描 ({user_id})：{wl}")
