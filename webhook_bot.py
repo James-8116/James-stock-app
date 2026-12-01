@@ -8,10 +8,10 @@ app = Flask(__name__)
 
 LINE_TOKEN = "".join((os.environ.get("LINE_TOKEN") or "").split())
 FINMIND_TOKEN = "".join((os.environ.get("FINMIND_TOKEN") or "").split())
-FINMIND_URL = "https://finmindtrade.com"
-TWSE_STOCK_URL = "https://twse.com.tw"
-TPEX_STOCK_URL = "https://tpex.org.tw"
-LINE_PUSH_URL = "https://line.me"
+FINMIND_URL = "https://finmindtrade.com" + "/api/v4/data"
+TWSE_STOCK_URL = "https://twse.com.tw" + "/v1/exchangeReport/STOCK_DAY_ALL"
+TPEX_STOCK_URL = "https://tpex.org.tw" + "/openapi/v1/tpex_mainboard_quotes"
+LINE_PUSH_URL = "https://line.me" + "/v2/bot/message/push"
 
 STOCK_NAME_CACHE = {}
 CACHE_EXPIRE_TS = 0
@@ -149,8 +149,9 @@ def analyze_single_stock_v6(stock_id):
     hdr = {"User-Agent": "Mozilla/5.0"}
     try:
         s = requests.Session()
-        s.get("https://twse.com.tw", headers=hdr, timeout=4)
-        r = s.get(f"https://twse.com.tw_{stock_id}.tw|otc_{stock_id}.tw&json=1&delay=0", headers=hdr, timeout=4).json()
+        mis_base = "https://twse.com.tw" + "/stock/"
+        s.get(mis_base + "fibest.jsp", headers=hdr, timeout=4)
+        r = s.get(mis_base + f"api/getStockInfo.jsp?ex_ch=tse_{stock_id}.tw|otc_{stock_id}.tw&json=1&delay=0", headers=hdr, timeout=4).json()
         for info in r.get("msgArray", []):
             raw_p = info.get("z") if info.get("z") not in (None, "-", "") else info.get("pz")
             if raw_p not in (None, "-", "") and float(raw_p) > 0:
