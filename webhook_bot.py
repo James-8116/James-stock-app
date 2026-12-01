@@ -65,6 +65,8 @@ def calculate_atr(df, period=14):
     prev_close = close.shift(1)
     tr = pd.concat([high - low, (high - prev_close).abs(), (low - prev_close).abs()], axis=1).max(axis=1)
     return tr.rolling(period).mean()
+
+
 def run_v6_backtest(df):
     if len(df) < 130: return 0, 0.0, 0.0
     close, open_p, high, low, vol = df["Close"], df["Open"], df["High"], df["Low"], df["Volume"]
@@ -137,6 +139,8 @@ def run_left_oversold_backtest(df):
             elif hold_days >= 15: trades.append(((c - entry_p) / entry_p - fee) * 100); in_pos = False
     if not trades: return 0, 0.0, 0.0
     return len(trades), len([t for t in trades if t > 0]) / len(trades) * 100, sum(trades) / len(trades)
+
+
 def analyze_single_stock_v6(stock_id):
     df = yf.download(f"{stock_id}.TW", period="2y", progress=False, auto_adjust=True)
     if df.empty:
@@ -219,6 +223,8 @@ def analyze_single_stock_v6(stock_id):
     reb_cnt, reb_win, reb_ret = run_fib_rebound_backtest(df)
     left_cnt, left_win, left_ret = run_left_oversold_backtest(df)
     bt_label = f"V6突破回測 {v6_cnt}次｜勝率 {v6_win:.0f}%｜均報 {v6_ret:+.1f}%" if (is_v6_pass or (v6_cnt > 0 and curr_c >= ma20)) else (f"左側超跌回測 {left_cnt}次｜勝率 {left_win:.0f}%｜均報 {left_ret:+.1f}%" if (is_left_buy_ready and left_cnt > 0) else (f"黃金分割反彈回測 {reb_cnt}次｜勝率 {reb_win:.0f}%｜均報 {reb_ret:+.1f}%" if reb_cnt > 0 else (f"左側超跌回測 {left_cnt}次｜勝率 {left_win:.0f}%｜均報 {left_ret:+.1f}%" if left_cnt > 0 else "近 2 年無完全吻合之波段訊號")))
+
+
     if is_v6_pass:
         mode, action_summary, buy_advice, sell_advice, stop_advice = "BREAKOUT", "🚀 符合 V6 順勢突破！多頭點火可順勢進場。", f"{curr_c * 0.995:.1f} ~ {curr_c * 1.01:.1f} 元（突破確認區）", f"波段不設限，跌破 {trail_ref:.1f} 元再移動停利", f"持股破 {init_stop:.1f} 元停損；空手若跌破後「站回 {init_stop:.1f} 元」可抓破底翻買點"
     elif is_left_buy_ready:
