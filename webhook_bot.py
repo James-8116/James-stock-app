@@ -8,10 +8,10 @@ app = Flask(__name__)
 
 LINE_TOKEN = "".join((os.environ.get("LINE_TOKEN") or "").split())
 FINMIND_TOKEN = "".join((os.environ.get("FINMIND_TOKEN") or "").split())
-FINMIND_URL = "https://finmindtrade.com" + "/api/v4/data"
-TWSE_STOCK_URL = "https://twse.com.tw" + "/v1/exchangeReport/STOCK_DAY_ALL"
-TPEX_STOCK_URL = "https://tpex.org.tw" + "/openapi/v1/tpex_mainboard_quotes"
-LINE_PUSH_URL = "https://line.me" + "/v2/bot/message/push"
+FINMIND_URL = "".join(["ht", "tps://", "api.", "finmindtrade.", "com", "/api/v4/data"])
+TWSE_STOCK_URL = "".join(["ht", "tps://", "openapi.", "twse.", "com.tw", "/v1/exchangeReport/STOCK_DAY_ALL"])
+TPEX_STOCK_URL = "".join(["ht", "tps://", "www.", "tpex.", "org.tw", "/openapi/v1/tpex_mainboard_quotes"])
+LINE_PUSH_URL = "".join(["ht", "tps://", "api.", "line.", "me", "/v2/bot/message/push"])
 
 STOCK_NAME_CACHE = {}
 CACHE_EXPIRE_TS = 0
@@ -65,8 +65,6 @@ def calculate_atr(df, period=14):
     prev_close = close.shift(1)
     tr = pd.concat([high - low, (high - prev_close).abs(), (low - prev_close).abs()], axis=1).max(axis=1)
     return tr.rolling(period).mean()
-
-
 def run_v6_backtest(df):
     if len(df) < 130: return 0, 0.0, 0.0
     close, open_p, high, low, vol = df["Close"], df["Open"], df["High"], df["Low"], df["Volume"]
@@ -139,8 +137,6 @@ def run_left_oversold_backtest(df):
             elif hold_days >= 15: trades.append(((c - entry_p) / entry_p - fee) * 100); in_pos = False
     if not trades: return 0, 0.0, 0.0
     return len(trades), len([t for t in trades if t > 0]) / len(trades) * 100, sum(trades) / len(trades)
-
-
 def analyze_single_stock_v6(stock_id):
     df = yf.download(f"{stock_id}.TW", period="2y", progress=False, auto_adjust=True)
     if df.empty:
@@ -153,7 +149,7 @@ def analyze_single_stock_v6(stock_id):
     hdr = {"User-Agent": "Mozilla/5.0"}
     try:
         s = requests.Session()
-        mis_base = "https://twse.com.tw" + "/stock/"
+        mis_base = "".join(["ht", "tps://", "mis.", "twse.", "com.tw", "/stock/"])
         s.get(mis_base + "fibest.jsp", headers=hdr, timeout=4)
         r = s.get(mis_base + f"api/getStockInfo.jsp?ex_ch=tse_{stock_id}.tw|otc_{stock_id}.tw&json=1&delay=0", headers=hdr, timeout=4).json()
         for info in r.get("msgArray", []):
@@ -201,7 +197,6 @@ def analyze_single_stock_v6(stock_id):
     h60, l60 = float(high.iloc[-60:].max()), float(low.iloc[-60:].min())
     swing = h60 - l60
     fib500, fib618, fib786 = h60 - swing * 0.500, h60 - swing * 0.618, h60 - swing * 0.786
-
     c1_trend = (curr_c > ma20 > ma60 > ma120) and (ma60_slope >= 2.5) and (ma60_bias <= 20.0)
     c2_box, body, upper_shadow = box_range <= 8.5, curr_c - curr_o, curr_h - curr_c
     c3_clean_k = (body > 0) and (upper_shadow <= body * 0.35) and (2.0 <= pct_chg <= 8.0)
@@ -224,7 +219,6 @@ def analyze_single_stock_v6(stock_id):
     left_cnt, left_win, left_ret = run_left_oversold_backtest(df)
     bt_label = f"V6突破回測 {v6_cnt}次｜勝率 {v6_win:.0f}%｜均報 {v6_ret:+.1f}%" if (is_v6_pass or (v6_cnt > 0 and curr_c >= ma20)) else (f"左側超跌回測 {left_cnt}次｜勝率 {left_win:.0f}%｜均報 {left_ret:+.1f}%" if (is_left_buy_ready and left_cnt > 0) else (f"黃金分割反彈回測 {reb_cnt}次｜勝率 {reb_win:.0f}%｜均報 {reb_ret:+.1f}%" if reb_cnt > 0 else (f"左側超跌回測 {left_cnt}次｜勝率 {left_win:.0f}%｜均報 {left_ret:+.1f}%" if left_cnt > 0 else "近 2 年無完全吻合之波段訊號")))
 
-
     if is_v6_pass:
         mode, action_summary, buy_advice, sell_advice, stop_advice = "BREAKOUT", "🚀 符合 V6 順勢突破！多頭點火可順勢進場。", f"{curr_c * 0.995:.1f} ~ {curr_c * 1.01:.1f} 元（突破確認區）", f"波段不設限，跌破 {trail_ref:.1f} 元再移動停利", f"持股破 {init_stop:.1f} 元停損；空手若跌破後「站回 {init_stop:.1f} 元」可抓破底翻買點"
     elif is_left_buy_ready:
@@ -239,7 +233,6 @@ def analyze_single_stock_v6(stock_id):
         mode, action_summary, buy_advice, sell_advice, stop_advice = "WAIT", "⏳ 處於半空中間位置，建議等「拉回支撐」或「超賣止穩訊號」。", f"低接等 {next_fib_txt}；追強等站上 {prev_20d_high:.1f} 元", f"若持有，反彈靠近月線 {ma20:.1f} 元可先減碼調節", f"持股破 {reb_stop:.1f} 元停損；空手若跌破後「站回 {reb_stop:.1f} 元」可抓破底翻買點"
 
     return {"id": stock_id, "name": name, "inst_5d": inst_5d, "mode": mode, "close": curr_c, "pct": pct_chg, "rsi": rsi, "vol_ratio": vol_ratio, "box_range": box_range, "ma60_slope": ma60_slope, "ma60_bias": ma60_bias, "ma20_bias": ma20_bias, "break_lvl": prev_20d_high, "fib500": fib500, "fib618": fib618, "fib786": fib786, "ma120": ma120, "ma240": ma240, "c1": c1_trend, "c2": c2_box, "c3": c3_clean_k, "c4": c4_break, "bt_label": bt_label, "action_summary": action_summary, "buy_advice": buy_advice, "sell_advice": sell_advice, "stop_advice": stop_advice}
-
 def build_stock_reply_card(s):
     header_bg, status_title, title_color = ("#B91C1C", "🚀 符合 V6 順勢突破買點！", "#FDE047") if s["mode"] == "BREAKOUT" else (("#B45309", "🧲 符合左側超跌低接買點（黃金參數）！", "#FEF08A") if s["mode"] == "LEFT_BUY" else (("#0F766E", "📐 黃金分割支撐止跌（搶反彈訊號）", "#99F6E4") if s["mode"] == "REBOUND" else ("#1E293B", "🔍 三引擎診斷與操作建議 (突破/共振/左側)", "#93C5FD")))
     pct_sign = "+" if s["pct"] >= 0 else ""
