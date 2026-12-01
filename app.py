@@ -43,6 +43,7 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
+
 try:
     _secret_token = st.secrets.get("FINMIND_TOKEN", "")
 except Exception:
@@ -62,7 +63,6 @@ DEFAULT_HOLDINGS = [
     {"代號": "2330"},
     {"代號": "2303"},
 ]
-
 BACKTEST_UNIVERSE = [
     "2330.TW", "2317.TW", "2454.TW", "2308.TW", "2382.TW", "3711.TW", "2303.TW", "3034.TW",
     "2379.TW", "3008.TW", "2357.TW", "3231.TW", "6669.TW", "2345.TW", "3017.TW", "2327.TW",
@@ -80,13 +80,15 @@ def resolve_tw_stock_name(code):
             r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=5).json()
             res_list = r.get("chart", {}).get("result") or []
             if res_list:
-                meta = res_list.get("meta", {})
+                meta = res_list[0].get("meta", {})
                 s_name = str(meta.get("shortName") or meta.get("longName") or "").strip()
                 if s_name and s_name != f"{code}{suffix}":
                     return s_name
         except Exception:
             pass
     return ""
+
+
 def calculate_rsi(series, period=14):
     delta = series.diff()
     gain, loss = delta.clip(lower=0), -delta.clip(upper=0)
@@ -100,8 +102,6 @@ def calculate_atr(df, period=14):
     prev_close = close.shift(1)
     tr = pd.concat([high - low, (high - prev_close).abs(), (low - prev_close).abs()], axis=1).max(axis=1)
     return tr.rolling(period).mean()
-
-
 def detect_instant_patterns(df, strict_chart_filter=False):
     if len(df) < 15:
         return [], 0
@@ -158,7 +158,6 @@ def detect_instant_patterns(df, strict_chart_filter=False):
             else:
                 if not base_breakout and (c < ma20 * 0.99 or rsi_val > 66.0 or ma60_bias > 0.10):
                     return [], 0
-
     tags = []
     bonus = 0
 
@@ -279,8 +278,6 @@ def detect_sell_signals(df):
         sell_tags.append("破月線轉弱")
 
     return sell_tags
-
-
 def render_candlestick_chart(df, title_label):
     days = st.radio(
         "📅 切換 K 線顯示天數：",
@@ -408,13 +405,40 @@ def get_twii_status(lookback_days=60):
             df.columns = df.columns.get_level_values(0)
         if df.empty or len(df) < 60:
             return None
-        close = df["Close"]
-        curr_c, prev_c = float(close.iloc[-1]), float(close.iloc[-2])
-        ma60 = float(close.rolling(60).mean().iloc[-1])
-        rsi = float(calculate_rsi(close, 14).iloc[-1])
+
+        live_price, live_prev = None, None
+        try:
+            mis_url = "https://twse.com.tw"
+            r = requests.get(mis_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=5).json()
+            if r.get("msgArray"):
+                info = r["msgArray"][0]
+                z_val, y_val = info.get("z", "-"), info.get("y", "-")
+                if z_val != "-" and float(z_val) > 0:
+                    live_price = float(z_val)
+                if y_val != "-" and float(y_val) > 0:
+                    live_prev = float(y_val)
+        except Exception:
+            pass
+
+        close = df["Close"].copy()
+        if live_price is not None:
+            curr_c = live_price
+            prev_c = live_prev if live_prev is not None else float(close.iloc[-1])
+            if abs(float(close.iloc[-1]) - curr_c) > 1.0:
+                close_calc = pd.concat([close, pd.Series([curr_c])], ignore_index=True)
+            else:
+                close_calc = close
+        else:
+            curr_c, prev_c = float(close.iloc[-1]), float(close.iloc[-2])
+            close_calc = close
+
+        ma60 = float(close_calc.rolling(60).mean().iloc[-1])
+        rsi = float(calculate_rsi(close_calc, 14).iloc[-1])
         sub = df.iloc[-lookback_days:]
-        h_val, l_val = float(sub["High"].max()), float(sub["Low"].min())
+        h_val = max(float(sub["High"].max()), curr_c)
+        l_val = min(float(sub["Low"].min()), curr_c)
         swing = h_val - l_val
+
         return {
             "close": curr_c, "diff": curr_c - prev_c, "pct": ((curr_c - prev_c) / prev_c) * 100,
             "ma60": ma60, "rsi": rsi,
@@ -753,12 +777,19 @@ tab1, tab2, tab3 = st.tabs([
     "📊 三引擎 2 年歷史回測與抱波段驗證",
     "🔔 自選股階梯支撐監控"
 ])
+
 with tab1:
     b1, b2 = st.columns(2)
     run_scan = b1.button("🚀 執行三引擎全天候掃描", type="primary", use_container_width=True)
     force_refresh = b2.button("🔄 強制更新最新報價", use_container_width=True)
     if force_refresh:
+        get_twii_status.clear()
         download_market_data.clear()
+        fetch_single_stock_history.clear()
+        for k in list(st.session_state.keys()):
+            if k.startswith("stock_list_cache_"):
+                del st.session_state[k]
+        st.rerun()
 
     if run_scan or force_refresh or "dual_cached" in st.session_state:
         stock_map, list_src = get_tw_stock_list(FINMIND_TOKEN, tech_only=only_tech)
@@ -772,7 +803,6 @@ with tab1:
 
         breakouts, rebounds, left_buys = [], [], []
         chart_candidates = {}
-
         for t, df in market_data.items():
             if t not in stock_map:
                 continue
@@ -861,7 +891,6 @@ with tab1:
                         "sort_key": pat_bonus + (100 if is_conf else 0) + (50 - rsi),
                         "_df": df, "_label": label
                     })
-
             if swing > 0:
                 fib786 = h60 - swing * 0.786
                 near_ma120 = abs(curr_c - ma120) / ma120 <= 0.035 or abs(curr_l - ma120) / ma120 <= 0.035
@@ -888,6 +917,7 @@ with tab1:
                         "sort_key": pat_bonus * 2 + abs(ma20_bias) * 100 + (40 - rsi),
                         "_df": df, "_label": label
                     })
+
         breakouts = sorted(breakouts, key=lambda x: x["sort_key"], reverse=True)[:10]
         rebounds = sorted(rebounds, key=lambda x: x["sort_key"], reverse=True)[:10]
         left_buys = sorted(left_buys, key=lambda x: x["sort_key"], reverse=True)[:10]
@@ -909,15 +939,7 @@ with tab1:
                 chart_candidates[item["_label"]] = (item["_df"], item["_label"], item["現價"])
 
         def render_engine_section(title, desc, items, card_style):
-            st.markdown(
-                f"""
-                <div class="engine-card {card_style}">
-                    <div class="engine-title">{title}（符合 {len(items)} 檔）</div>
-                    <p class="engine-desc">{desc}</p>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
+            st.markdown(f'<div class="engine-card {card_style}"><div class="engine-title">{title}（符合 {len(items)} 檔）</div><p class="engine-desc">{desc}</p></div>', unsafe_allow_html=True)
             if items:
                 cols = ["代號", "名稱", "即時型態", "5日法人", "技術位階", "現價", "建議買點", "抱波段賣點", "雙重防守"]
                 df_show = pd.DataFrame(items[:top_each])[cols]
@@ -970,7 +992,6 @@ with tab1:
             selected_label = st.selectbox("選擇要檢視線圖的標的：", list(chart_candidates.keys()), key="sel_scan")
             sel_df, sel_name, sel_price = chart_candidates[selected_label]
             render_candlestick_chart(sel_df, f"{sel_name} — 現價 {sel_price}")
-
 with tab2:
     st.subheader("📊 「三引擎全天候策略」2 年歷史勝率與抱波段驗證")
     st.caption("測試標的池：40 檔台股具代表性半導體、AI 伺服器、IC 設計與電子權值股（已自動扣除台股來回手續費與證交稅共 0.585%，大盤空頭自動收緊 RSI ≤ 28）。")
