@@ -390,7 +390,6 @@ with t1:
                 continue
             cl, op, hi, lo, vo = df["Close"], df["Open"], df["High"], df["Low"], df["Volume"]
             v5, cv, cc = float((vo / 1000).rolling(5).mean().iloc[-1]), float(vo.iloc[-1]) / 1000, float(cl.iloc[-1])
-            # 流動性與 M 頭／高檔反轉避雷濾網
             if v5 < min_vol or cc < min_price or detect_sell(df):
                 continue
             m5, m20, m120 = float(cl.rolling(5).mean().iloc[-1]), float(cl.rolling(20).mean().iloc[-1]), float(cl.rolling(120).mean().iloc[-1])
@@ -411,25 +410,25 @@ with t1:
             pstr = " ".join(ptags) if ptags else "—"
             box_r = (float(hi.iloc[-6:-1].max()) - float(lo.iloc[-6:-1].min())) / max(float(lo.iloc[-6:-1].min()), 1e-6)
 
-            # 引擎 A：V6 順勢突破（含看漲旗型／W底放寬箱型限制）
+            # 引擎 A：順勢主升段突破（放寬季線斜率至 1.5%，含看漲旗型/W底放寬箱型限制）
             is_pat_bo = any(k in pstr for k in ("看漲旗型", "W底突破", "上升三角", "築底突破"))
-            if cc > m20 > m60 > m120 and (m60 - m60_20) / m60_20 >= 0.025 and b60 <= 0.2 and (box_r <= 0.085 or is_pat_bo) and cc > float(cl.iloc[-21:-1].max()) and cc > co and (ch - cc) <= (cc - co) * 0.35 and 2 <= pct <= 8.5 and vr >= 1.25 and 55 <= rsi <= 73:
+            if cc > m20 > m60 > m120 and (m60 - m60_20) / m60_20 >= 0.015 and b60 <= 0.22 and (box_r <= 0.095 or is_pat_bo) and cc > float(cl.iloc[-21:-1].max()) and cc > co and (ch - cc) <= (cc - co) * 0.40 and 1.8 <= pct <= 9.0 and vr >= 1.20 and 52 <= rsi <= 76:
                 lbl = f"{info['id']} {info['name']} 🚀突破"
-                bo.append({"代號": info["id"], "名稱": f"{info['name']} 🚀突破", "即時型態": pstr, "技術位階": f"量比 {vr:.1f}x / RSI {rsi:.0f}", "現價": f"{cc:.1f} ({pct:+.1f}%)", "建議買點": f"{cc*0.995:.1f}~{cc*1.01:.1f}", "抱波段賣點": f"守5日({max(m5, cc-2*atr):.1f})/+10%({cc*1.1:.1f})", "雙重防守": f"{max(clow*0.99, cc-1.8*atr, cc*0.945):.1f}", "sk": pbonus + vr * 10, "_df": df, "_lbl": lbl})
+                bo.append({"代號": info["id"], "名稱": f"{info['name']} 🚀突破", "即時型態": pstr, "技術位階": f"量比 {vr:.1f}x / RSI {rsi:.0f}", "現價": f"{cc:.1f} ({pct:+.1f}%)", "建議買點": f"{cc*0.995:.1f}~{cc*1.01:.1f}", "抱波段賣點": f"守5日({max(m5, cc-2*atr):.1f})/+10%({cc*1.1:.1f})", "雙重防守": f"{max(clow*0.99, cc-2.2*atr, cc*0.935):.1f}", "sk": pbonus + vr * 10, "_df": df, "_lbl": lbl})
 
-            # 引擎 B：黃金分割＋季線共振（強化 RSI 勾頭）
+            # 引擎 B：黃金分割＋季線共振
             h60, l60 = float(hi.iloc[-60:].max()), float(lo.iloc[-60:].min())
             sw = h60 - l60
             if sw > 0 and m60 > m60_20:
                 f5, f6, f7 = h60 - sw * 0.5, h60 - sw * 0.618, h60 - sw * 0.786
                 hf = f6 if (abs(cc - f6) / f6 <= 0.025 or abs(clow - f6) / f6 <= 0.025) else (f5 if (abs(cc - f5) / f5 <= 0.025 or abs(clow - f5) / f5 <= 0.025) else None)
-                if hf and rsi <= 44 and rsi > prsi and (cc >= m5 * 0.99 or (min(cc, co) - clow) > abs(cc - co) * 0.7):
+                if hf and rsi <= 45 and rsi > prsi and (cc >= m5 * 0.99 or (min(cc, co) - clow) > abs(cc - co) * 0.7):
                     conf = abs(hf - m60) / m60 <= 0.025
                     tag = "🔥共振" if conf else "📐低接"
                     lbl = f"{info['id']} {info['name']} {tag}"
-                    rb.append({"代號": info["id"], "名稱": f"{info['name']} {tag}", "即時型態": pstr, "技術位階": f"{'季線共振' if conf else 'Fib支撐'} / RSI {rsi:.0f}", "現價": f"{cc:.1f} ({pct:+.1f}%)", "建議買點": f"{hf*0.99:.1f}~{hf*1.005:.1f}", "抱波段賣點": f"過月({m20:.1f})守5日/前高({h60:.1f})", "雙重防守": f"{max(f7, cc*0.945):.1f}", "sk": pbonus + (100 if conf else 0) + (50 - rsi), "_df": df, "_lbl": lbl})
+                    rb.append({"代號": info["id"], "名稱": f"{info['name']} {tag}", "即時型態": pstr, "技術位階": f"{'季線共振' if conf else 'Fib支撐'} / RSI {rsi:.0f}", "現價": f"{cc:.1f} ({pct:+.1f}%)", "建議買點": f"{hf*0.99:.1f}~{hf*1.005:.1f}", "抱波段賣點": f"過月({m20:.1f})守5日/前高({h60:.1f})", "雙重防守": f"{max(f7, cc*0.935):.1f}", "sk": pbonus + (100 if conf else 0) + (50 - rsi), "_df": df, "_lbl": lbl})
 
-            # 引擎 C：左側超跌低接（優化：站上5日線＋RSI勾頭＋年線保護＋ATR動態停損）
+            # 引擎 C：左側超跌低接
             if sw > 0:
                 f7 = h60 - sw * 0.786
                 n120 = abs(cc - m120) / m120 <= 0.035 or abs(clow - m120) / m120 <= 0.035
@@ -441,7 +440,7 @@ with t1:
                 if (n120 or n240 or nf7) and (rsi <= (28 if is_bear else 32) or b20 <= -0.1) and is_right_turn and long_term_ok:
                     stag = "年線" if n240 else ("半年線" if n120 else "Fib786")
                     lbl = f"{info['id']} {info['name']} 🧲{stag}"
-                    atr_stop = max(cc - 1.5 * atr, cc * 0.945)
+                    atr_stop = max(cc - 2.2 * atr, cc * 0.935)
                     lb.append({"代號": info["id"], "名稱": f"{info['name']} 🧲{stag}", "即時型態": pstr, "技術位階": f"RSI {rsi:.0f} / 月乖離 {b20*100:.1f}%", "現價": f"{cc:.1f} ({pct:+.1f}%)", "建議買點": f"{cc*0.985:.1f}~{cc:.1f}", "抱波段賣點": f"過月({m20:.1f})守5日/+10%({cc*1.1:.1f})", "雙重防守": f"{atr_stop:.1f}", "sk": pbonus * 2 + (40 - rsi), "_df": df, "_lbl": lbl})
 
         bo, rb, lb = [sorted(x, key=lambda i: i["sk"], reverse=True)[:12] for x in (bo, rb, lb)]
@@ -460,7 +459,7 @@ with t1:
             for x in grp:
                 charts[x["_lbl"]] = (x["_df"], f"{x['_lbl']} — {x['現價']}")
 
-        sections = [(f"🧲 引擎 C：左側超跌止跌低接 TOP {top_n}", "觸及半年線/年線/Fib 0.786 支撐，且站上 5 日線＋RSI 勾頭確認", lb, "ec-amber"), (f"📉 引擎 B：黃金分割＋季線共振 TOP {top_n}", "季線上揚回測 Fib 0.5/0.618 且 RSI ≤ 44 勾頭向上", rb, "ec-green"), (f"🚀 引擎 A：V6 強勢突破／旗型W底 TOP {top_n}", "均線多頭排列，箱型收斂或看漲旗型／W底帶量突破", bo, "ec-blue")]
+        sections = [(f"🧲 引擎 C：左側超跌止跌低接 TOP {top_n}", "觸及半年線/年線/Fib 0.786 支撐，且站上 5 日線＋RSI 勾頭確認", lb, "ec-amber"), (f"📉 引擎 B：黃金分割＋季線共振 TOP {top_n}", "季線上揚回測 Fib 0.5/0.618 且 RSI 勾頭向上", rb, "ec-green"), (f"🚀 引擎 A：V6 強勢突破／旗型W底 TOP {top_n}", "均線多頭排列，帶量創 20 日新高或看漲旗型／W底突破", bo, "ec-blue")]
         if not is_bear:
             sections = [sections[2], sections[1], sections[0]]
         for title, desc, items, css in sections:
@@ -477,15 +476,15 @@ with t1:
 with t2:
     st.subheader("📊 2 年歷史勝率與抱波段回測（40 檔代表性電子股，已扣 0.585% 交易成本）")
     c1, c2, c3 = st.columns(3)
-    bt_eng = c1.selectbox("策略引擎", ["🌐 三引擎全天候組合", "🧲 引擎 C：左側低接", "📉 引擎 B：黃金分割共振", "🚀 引擎 A：強勢突破"])
-    bt_ext = c2.selectbox("出場機制", ["🚀 抱波段移動停利 (過月線守5日線)", "🛡️ 保守短打 (觸及月線即停利)"])
+    bt_eng = c1.selectbox("策略引擎", ["🌐 三引擎全天候組合", "🚀 引擎 A：強勢突破", "📉 引擎 B：黃金分割共振", "🧲 引擎 C：左側低接"])
+    bt_ext = c2.selectbox("出場機制", ["🛡️ 移動保本＋觸及月線/波段停利 (高勝率推薦)", "🚀 抱波段移動停利 (過月線守5日線)"])
     bt_rsi = c3.slider("引擎 C RSI 門檻 (≤)", 25, 40, 30)
     c4, c5, c6 = st.columns(3)
-    bt_bias, bt_tp, bt_sl = c4.slider("月線負乖離 (≥%)", 5.0, 15.0, 10.0, 0.5), c5.slider("固定停利 (%)", 6.0, 18.0, 10.0, 0.5), c6.slider("硬停損 (%)", 3.5, 8.0, 5.5, 0.5)
+    bt_bias, bt_tp, bt_sl = c4.slider("月線負乖離 (≥%)", 5.0, 15.0, 10.0, 0.5), c5.slider("固定停利 (%)", 6.0, 18.0, 10.0, 0.5), c6.slider("收盤停損門檻 (%)", 4.0, 10.0, 6.5, 0.5)
     f1, f2, f3 = st.columns(3)
-    use_right_turn = f1.checkbox("✅ 啟用右側止跌確認 (站上5日線＋RSI勾頭)", value=True)
-    use_long_filter = f2.checkbox("✅ 啟用年線長期趨勢保護 (避免空頭接刀)", value=True)
-    use_atr_sl = f3.checkbox("✅ 啟用 1.5x ATR 動態波動停損", value=True)
+    use_close_sl = f1.checkbox("✅ 收盤價確認停損 (防盤中下影線洗盤)", value=True)
+    use_be_lock = f2.checkbox("✅ 移動保本鎖利 (漲逾 +4.5% 自動鎖利 +1.2%)", value=True)
+    use_right_turn = f3.checkbox("✅ 止跌與趨勢保護 (站上5日線＋年線保護)", value=True)
 
     if st.button("🚀 執行 2 年歷史回測", type="primary", use_container_width=True):
         with st.spinner("下載歷史數據模擬回測中..."):
@@ -500,57 +499,92 @@ with t2:
                 cl, hi, lo, op, vo = df["Close"], df["High"], df["Low"], df["Open"], df["Volume"]
                 m5, m20, m60, m120, m240 = [cl.rolling(p).mean() for p in (5, 20, 60, 120, 240)]
                 rs, vm5, h60, l60 = calc_rsi(cl, 14), vo.rolling(5).mean(), hi.rolling(60).max(), lo.rolling(60).min()
-                atr_s = calc_atr(df, 14)
                 i, n = 262, len(df)
                 while i < n - 1:
                     cc, clw, ch, co, pc, pl = float(cl.iloc[i]), float(lo.iloc[i]), float(hi.iloc[i]), float(op.iloc[i]), float(cl.iloc[i-1]), float(lo.iloc[i-1])
                     v5, v20, v60, v60p, v120, v240, v240p = float(m5.iloc[i]), float(m20.iloc[i]), float(m60.iloc[i]), float(m60.iloc[i-20]), float(m120.iloc[i]), float(m240.iloc[i]), float(m240.iloc[i-20])
                     rv, prv, sw = float(rs.iloc[i]), float(rs.iloc[i-1]), float(h60.iloc[i] - l60.iloc[i])
-                    curr_atr = float(atr_s.iloc[i])
-                    if pd.isna(v240) or pd.isna(v240p) or pd.isna(rv) or pd.isna(curr_atr) or v20 <= 0 or v60 <= 0 or sw <= 0:
+                    if pd.isna(v240) or pd.isna(v240p) or pd.isna(rv) or v20 <= 0 or v60 <= 0 or sw <= 0:
                         i += 1
                         continue
                     dt = df.index[i]
                     bull = float(tw.loc[dt, "Close"]) >= float(tw_m60.loc[dt]) if dt in tw.index and not pd.isna(tw_m60.loc[dt]) else True
                     pct, vr, b20, b60, eng = (cc - pc) / pc * 100, float(vo.iloc[i]) / max(float(vm5.iloc[i]), 1), (cc - v20) / v20 * 100, (cc - v60) / v60, None
 
-                    if ("引擎 A" in bt_eng or "全天候" in bt_eng) and bull and cc > v20 > v60 > v120 and (v60 - v60p) / v60p >= 0.025 and b60 <= 0.2 and cc > float(cl.iloc[i-20:i].max()) and cc > co and 2 <= pct <= 8.5 and vr >= 1.25 and 55 <= rv <= 73:
+                    # 啟動順勢引擎 A：放寬季線斜率至 1.5%，允許強勢突破正常參與回測
+                    if ("引擎 A" in bt_eng or "全天候" in bt_eng) and cc > v20 > v60 > v120 and (v60 - v60p) / v60p >= 0.015 and b60 <= 0.22 and cc > float(cl.iloc[i-20:i].max()) and cc > co and (ch - cc) <= (cc - co) * 0.45 and 1.8 <= pct <= 9.0 and vr >= 1.20 and 52 <= rv <= 76:
                         eng = "🚀引擎A突破"
 
+                    # 引擎 B：黃金分割共振（加入止跌下影線或站上5日線確認）
                     if not eng and ("引擎 B" in bt_eng or "全天候" in bt_eng):
                         f5, f6 = float(h60.iloc[i]) - sw * 0.5, float(h60.iloc[i]) - sw * 0.618
-                        rsi_cond = (rv > prv) if use_right_turn else (rv >= prv - 1)
-                        if (abs(cc - f6)/f6 <= 0.025 or abs(clw - f6)/f6 <= 0.025 or abs(cc - f5)/f5 <= 0.025 or abs(clw - f5)/f5 <= 0.025) and v60 > v60p and rv <= 44 and rsi_cond:
+                        near_fib = (abs(cc - f6)/f6 <= 0.025 or abs(clw - f6)/f6 <= 0.025 or abs(cc - f5)/f5 <= 0.025 or abs(clw - f5)/f5 <= 0.025)
+                        k_turn = (cc >= v5 * 0.99 or (min(cc, co) - clw) > abs(cc - co) * 0.6 or cc > co) if use_right_turn else True
+                        if near_fib and v60 > v60p and rv <= 45 and rv > prv and k_turn:
                             eng = "📉引擎B共振"
 
+                    # 引擎 C：左側超跌低接
                     if not eng and ("引擎 C" in bt_eng or "全天候" in bt_eng):
                         f7 = float(h60.iloc[i]) - sw * 0.786
                         turn_ok = ((cc > v5) and (rv > prv) and (cc >= pl or cc > co)) if use_right_turn else (cc >= pl or cc > co)
-                        long_ok = (v240 >= v240p * 0.995) if use_long_filter else True
+                        long_ok = (v240 >= v240p * 0.995) if use_right_turn else True
                         if (abs(cc - v240)/v240 <= 0.035 or abs(cc - v120)/v120 <= 0.035 or abs(cc - f7)/f7 <= 0.03) and (rv <= (min(bt_rsi, 28) if not bull else bt_rsi) or b20 <= -bt_bias) and turn_ok and long_ok:
                             eng = "🧲引擎C低接"
 
                     if eng:
                         ep, xp, xr, hd, cm20 = cc, None, "時間到期", 1, False
-                        stop_price = max(ep - 1.5 * curr_atr, ep * (1 - bt_sl / 100)) if use_atr_sl else ep * (1 - bt_sl / 100)
+                        stop_lvl = ep * (1 - bt_sl / 100)
+                        disaster_lvl = ep * 0.895  # 盤中極端災難性保護 (-10.5%)
+                        be_armed = False
+
                         for j in range(1, min(19, n - i)):
                             hd = j
                             dc, dh, dl, do, dm5, dm20 = float(cl.iloc[i+j]), float(hi.iloc[i+j]), float(lo.iloc[i+j]), float(op.iloc[i+j]), float(m5.iloc[i+j]), float(m20.iloc[i+j])
-                            if dl <= stop_price:
-                                xp, xr = min(do, stop_price), "觸及停損"
-                                break
+
+                            # 1. 啟動移動保本：盤中只要曾獲利達 +4.5%，就把防守線上移至成本 +1.2%（扣完手續費仍穩賺）
+                            if use_be_lock and dh >= ep * 1.045:
+                                be_armed = True
+
+                            # 2. 停利檢查（優先於收盤停損）
                             if dh >= ep * (1 + bt_tp / 100):
                                 xp, xr = max(do, ep * (1 + bt_tp / 100)), "達停利上限"
                                 break
-                            if "抱波段" in bt_ext:
+
+                            if "移動保本" in bt_ext:
+                                # 反彈引擎（B/C）觸及月線且有獲利即落袋；突破引擎（A）破5日線移動停利
+                                if eng != "🚀引擎A突破" and dh >= dm20 and dm20 >= ep * 1.018:
+                                    xp, xr = dm20, "觸及月線停利"
+                                    break
                                 if dc > dm20:
                                     cm20 = True
-                                if cm20 and dc < dm5 and dc > ep * 1.015:
+                                if cm20 and dc < dm5 and dc >= ep * 1.015:
+                                    xp, xr = dc, "破5日線移動停利"
+                                    break
+                            else:
+                                if dc > dm20:
+                                    cm20 = True
+                                if cm20 and dc < dm5 and dc >= ep * 1.015:
                                     xp, xr = dc, "破5日線停利"
                                     break
-                            elif dh >= dm20 and dm20 > ep * 1.015:
-                                xp, xr = dm20, "觸及月線停利"
+
+                            # 3. 移動保本觸發出場
+                            if be_armed and dc <= ep * 1.012:
+                                xp, xr = max(dc, ep * 1.012), "移動保本鎖利"
                                 break
+
+                            # 4. 停損檢查：收盤價跌破停損線才出場（避免盤中長下影線被洗掉），僅保留盤中 -10.5% 極端保護
+                            if use_close_sl:
+                                if dl <= disaster_lvl:
+                                    xp, xr = min(do, disaster_lvl), "極端災難停損"
+                                    break
+                                if dc <= stop_lvl:
+                                    xp, xr = dc, "收盤破停損線"
+                                    break
+                            else:
+                                if dl <= stop_lvl:
+                                    xp, xr = min(do, stop_lvl), "盤中觸價停損"
+                                    break
+
                         if xp is None:
                             xp = float(cl.iloc[min(i + 18, n - 1)])
                         trades.append({"引擎": eng, "代號": tk.split(".")[0], "進場日": dt.strftime("%Y-%m-%d"), "環境": "多頭" if bull else "空頭", "出場": xr, "天數": hd, "淨報酬(%)": round(((xp - ep) / ep - 0.00585) * 100, 2)})
@@ -565,7 +599,7 @@ with t2:
             m2.metric("整體淨勝率", f"{len(w)/len(bdf)*100:.1f}%")
             m3.metric("平均單筆淨報酬", f"{bdf['淨報酬(%)'].mean():+.2f}%")
             st.dataframe(bdf.groupby("引擎").agg(次數=("淨報酬(%)", "count"), 勝率=("淨報酬(%)", lambda x: round((x > 0).mean() * 100, 1)), 均報酬=("淨報酬(%)", lambda x: round(x.mean(), 2))).reset_index(), use_container_width=True, hide_index=True)
-            st.dataframe(bdf.sort_values("進場日", ascending=False).head(20), use_container_width=True, hide_index=True)
+            st.dataframe(bdf.sort_values("進場日", ascending=False).head(25), use_container_width=True, hide_index=True)
         else:
             st.warning("無符合條件之歷史訊號。")
 
