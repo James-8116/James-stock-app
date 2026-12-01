@@ -15,6 +15,7 @@ FINMIND_TOKEN = "".join((os.environ.get("FINMIND_TOKEN") or "").split())
 FINMIND_URL = "https://api.finmindtrade.com/api/v4/data"
 TWSE_STOCK_URL = "https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL"
 TPEX_STOCK_URL = "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_quotes"
+LINE_REPLY_URL = "https://api.line.me/v2/bot/message/reply"
 LINE_PUSH_URL = "https://api.line.me/v2/bot/message/push"
 
 STOCK_NAME_CACHE = {}
@@ -63,6 +64,40 @@ def get_stock_name(stock_id):
             STOCK_NAME_CACHE = temp_map
             CACHE_EXPIRE_TS = now_ts + 43200
     return STOCK_NAME_CACHE.get(stock_id, stock_id)
+
+
+def fetch_realtime_quote(stock_id):
+    """抓取證交所/櫃買盤中即時報價 (MIS API)，失敗時安全回傳 None"""
+    hdr = {"User-Agent": "Mozilla/5.0"}
+    try:
+        s = requests.Session()
+        mis_base = "https://mis.twse.com.tw/stock/"
+        s.get(mis_base + "fibest.jsp", headers=hdr, timeout=3)
+        r = s.get(
+            mis_base + f"api/getStockInfo.jsp?ex_ch=tse_{stock_id}.tw|otc_{stock_id}.tw&json=1&delay=0",
+            headers=hdr,
+            timeout=3
+        ).json()
+        for info in r.get("msgArray", []):
+            raw_p = info.get("z") if info.get("z") not in (None, "-", "") else info.get("pz")
+            if raw_p not in (None, "-", "") and float(raw_p) > 0:
+                live_p = float(raw_p)
+                live_y = float(info["y"]) if info.get("y") not in (None, "-", "") else None
+                live_o = float(info["o"]) if info.get("o") not in (None, "-", "") else None
+                live_h = float(info["h"]) if info.get("h") not in (None, "-", "") else None
+                live_l = float(info["l"]) if info.get("l") not in (None, "-", "") else None
+                live_v = int(float(info["v"])) * 1000 if info.get("v") not in (None, "-", "") else None
+                return {
+                    "price": live_p,
+                    "yesterday": live_y,
+                    "open": live_o,
+                    "high": live_h,
+                    "low": live_l,
+                    "volume": live_v
+                }
+    except Exception as e:
+        print(f"即時報價略過 ({stock_id}): {e}")
+    return None
 
 
 def check_inst_buy_5d(stock_id):
@@ -288,7 +323,6 @@ def run_left_oversold_backtest(df):
 
 
 def analyze_single_stock_v6(stock_id):
-    # 加上 auto_adjust=True 還原權息，避免除權息跳空導致指標失真
     df = yf.download(f"{stock_id}.TW", period="2y", progress=False, auto_adjust=True)
     if df.empty:
         df = yf.download(f"{stock_id}.TWO", period="2y", progress=False, auto_adjust=True)
@@ -298,6 +332,37 @@ def analyze_single_stock_v6(stock_id):
 
     if df.empty or len(df) < 125:
         return None
+
+    # 合併盤中即時報價
+    rt = fetch_realtime_quote(stock_id)
+    is_live = False
+    if rt and rt["price"]:
+        is_live = True
+        live_p = rt["price"]
+        live_y = rt["yesterday"]
+        live_o = rt["open"] or live_p
+        live_h = rt["high"] or live_p
+        live_l = rt["low"] or live_p
+        live_v = rt["volume"]
+
+        today_str = (datetime.utcnow() + timedelta(hours=8)).strftime("%Y-%m-%d")
+        if df.index[-1].strftime("%Y-%m-%d") == today_str:
+            df.iloc[-1, df.columns.get_loc("Close")] = live_p
+            df.iloc[-1, df.columns.get_loc("High")] = max(float(df["High"].iloc[-1]), live_h)
+            df.iloc[-1, df.columns.get_loc("Low")] = min(float(df["Low"].iloc[-1]), live_l)
+            if live_o:
+                df.iloc[-1, df.columns.get_loc("Open")] = live_o
+            if live_v and live_v > 0:
+                df.iloc[-1, df.columns.get_loc("Volume")] = live_v
+        else:
+            new_row = df.iloc[[-1]].copy()
+            new_row.index = pd.to_datetime([today_str])
+            new_row["Open"], new_row["High"], new_row["Low"], new_row["Close"] = live_o, live_h, live_l, live_p
+            if live_v and live_v > 0:
+                new_row["Volume"] = live_v
+            df = pd.concat([df, new_row])
+        if live_y and len(df) >= 2:
+            df.iloc[-2, df.columns.get_loc("Close")] = live_y
 
     name = get_stock_name(stock_id)
     inst_5d = check_inst_buy_5d(stock_id)
@@ -336,7 +401,7 @@ def analyze_single_stock_v6(stock_id):
     fib618 = h60 - swing * 0.618
     fib786 = h60 - swing * 0.786
 
-    # 引擎 A 檢核（加入季線乖離率 <= 20% 過濾末升段追高）
+    # 引擎 A 檢核
     c1_trend = (curr_c > ma20 > ma60 > ma120) and (ma60_slope >= 2.5) and (ma60_bias <= 20.0)
     c2_box = box_range <= 8.5
     body = curr_c - curr_o
@@ -345,7 +410,7 @@ def analyze_single_stock_v6(stock_id):
     c4_break = (curr_c > prev_20d_high) and (vol_ratio >= 1.25) and (55 <= rsi <= 73)
     is_v6_pass = c1_trend and c2_box and c3_clean_k and c4_break
 
-    # 引擎 B 檢核（加入季線維持上揚 ma60 > ma60_20d_ago）
+    # 引擎 B 檢核
     near_fib500 = abs(curr_c - fib500) / fib500 <= 0.025 or abs(curr_l - fib500) / fib500 <= 0.025
     near_fib618 = abs(curr_c - fib618) / fib618 <= 0.025 or abs(curr_l - fib618) / fib618 <= 0.025
     lower_shadow = min(curr_c, curr_o) - curr_l
@@ -356,7 +421,7 @@ def analyze_single_stock_v6(stock_id):
         and (rsi >= prev_rsi - 1.0 or lower_shadow > abs(body) * 0.7)
     )
 
-    # 引擎 C 檢核（回測黃金參數：RSI <= 30 或 月線負乖離 <= -10%，硬停損 -4.5%）
+    # 引擎 C 檢核
     near_ma120 = abs(curr_c - ma120) / ma120 <= 0.035 or abs(curr_l - ma120) / ma120 <= 0.035
     near_ma240 = (ma240 is not None and not pd.isna(ma240)) and (
         abs(curr_c - ma240) / ma240 <= 0.035 or abs(curr_l - ma240) / ma240 <= 0.035
@@ -425,6 +490,7 @@ def analyze_single_stock_v6(stock_id):
 
     return {
         "id": stock_id, "name": name, "inst_5d": inst_5d, "mode": mode,
+        "is_live": is_live,
         "close": curr_c, "pct": pct_chg, "rsi": rsi,
         "vol_ratio": vol_ratio, "box_range": box_range, "ma60_slope": ma60_slope,
         "ma60_bias": ma60_bias, "ma20_bias": ma20_bias,
@@ -447,6 +513,7 @@ def build_stock_reply_card(s):
         header_bg, status_title, title_color = "#1E293B", "🔍 三引擎診斷與操作建議 (突破/共振/左側)", "#93C5FD"
 
     pct_sign = "+" if s["pct"] >= 0 else ""
+    price_tag = "⚡即時" if s.get("is_live") else "收盤"
 
     if s["inst_5d"] is not None:
         inst_sign = "+" if s["inst_5d"] > 0 else ""
@@ -467,7 +534,7 @@ def build_stock_reply_card(s):
             "contents": [
                 {"type": "text", "text": status_title, "color": title_color, "size": "sm", "weight": "bold"},
                 {"type": "text", "text": f"{s['id']} {s['name']}", "color": "#FFFFFF", "size": "xxl", "weight": "bold", "margin": "xs"},
-                {"type": "text", "text": f"現價：{s['close']:.2f} ({pct_sign}{s['pct']:.2f}%) ｜ RSI：{s['rsi']:.1f} ｜ 月乖離：{s['ma20_bias']:+.1f}%", "color": "#F1F5F9", "size": "xs", "margin": "xs", "wrap": True},
+                {"type": "text", "text": f"{price_tag}：{s['close']:.2f} ({pct_sign}{s['pct']:.2f}%) ｜ RSI：{s['rsi']:.1f} ｜ 月乖離：{s['ma20_bias']:+.1f}%", "color": "#F1F5F9", "size": "xs", "margin": "xs", "wrap": True},
             ]
         },
         "body": {
@@ -523,9 +590,10 @@ def callback():
         if event.get("type") == "message" and event.get("message", {}).get("type") == "text":
             user_text = event["message"]["text"].strip()
             user_id = event.get("source", {}).get("userId")
+            reply_token = event.get("replyToken")
 
             match = re.search(r"\b(\d{4})\b", user_text)
-            if match and user_id:
+            if match and (reply_token or user_id):
                 stock_id = match.group(1)
                 print(f"收到查詢：{stock_id}，來自：{user_id}")
                 try:
@@ -538,13 +606,26 @@ def callback():
                     print("分析錯誤：", e)
                     msg = {"type": "text", "text": f"⚠️ 分析 {stock_id} 時發生錯誤：{e}"}
 
-                r = requests.post(
-                    LINE_PUSH_URL,
-                    headers={"Content-Type": "application/json", "Authorization": f"Bearer {LINE_TOKEN}"},
-                    json={"to": user_id, "messages": [msg]},
-                    timeout=15
-                )
-                print("LINE Push 結果：", r.status_code, r.text)
+                headers = {"Content-Type": "application/json", "Authorization": f"Bearer {LINE_TOKEN}"}
+                sent = False
+                if reply_token:
+                    r = requests.post(
+                        LINE_REPLY_URL,
+                        headers=headers,
+                        json={"replyToken": reply_token, "messages": [msg]},
+                        timeout=15
+                    )
+                    print("LINE Reply 結果：", r.status_code, r.text)
+                    if r.status_code == 200:
+                        sent = True
+                if not sent and user_id:
+                    r2 = requests.post(
+                        LINE_PUSH_URL,
+                        headers=headers,
+                        json={"to": user_id, "messages": [msg]},
+                        timeout=15
+                    )
+                    print("LINE Push 備援結果：", r2.status_code, r2.text)
     return "OK"
 
 
