@@ -138,33 +138,42 @@ def run_left_oversold_backtest(df):
     if not trades: return 0, 0.0, 0.0
     return len(trades), len([t for t in trades if t > 0]) / len(trades) * 100, sum(trades) / len(trades)
 def analyze_single_stock_v6(stock_id):
-    suffix = ".TW"
     df = yf.download(f"{stock_id}.TW", period="2y", progress=False, auto_adjust=True)
     if df.empty:
-        suffix = ".TWO"
         df = yf.download(f"{stock_id}.TWO", period="2y", progress=False, auto_adjust=True)
     if isinstance(df.columns, pd.MultiIndex): df.columns = df.columns.get_level_values(0)
     df = df.dropna(subset=["Close", "Volume"])
     if df.empty or len(df) < 125: return None
 
-    live_p, hdr = None, {"User-Agent": "Mozilla/5.0"}
+    live_p, live_y, live_h, live_l = None, None, None, None
+    hdr = {"User-Agent": "Mozilla/5.0"}
     try:
         s = requests.Session()
         s.get("https://twse.com.tw", headers=hdr, timeout=4)
         r = s.get(f"https://twse.com.tw_{stock_id}.tw|otc_{stock_id}.tw&json=1&delay=0", headers=hdr, timeout=4).json()
         for info in r.get("msgArray", []):
-            if info.get("z", "-") not in ("-", ""):
-                live_p = float(info["z"]); break
+            raw_p = info.get("z") if info.get("z") not in (None, "-", "") else info.get("pz")
+            if raw_p not in (None, "-", "") and float(raw_p) > 0:
+                live_p = float(raw_p)
+                if info.get("y") not in (None, "-", ""): live_y = float(info["y"])
+                if info.get("h") not in (None, "-", ""): live_h = float(info["h"])
+                if info.get("l") not in (None, "-", ""): live_l = float(info["l"])
+                break
     except Exception: pass
-    if live_p is None:
-        try:
-            yr = requests.get(f"https://yahoo.com{stock_id}{suffix}?interval=1m&range=1d", headers=hdr, timeout=4).json()
-            live_p = float(yr["chart"]["result"]["meta"]["regularMarketPrice"])
-        except Exception: pass
-    if live_p and live_p > 0 and abs(float(df["Close"].iloc[-1]) - live_p) > 0.01:
-        df.iloc[-1, df.columns.get_loc("Close")] = live_p
-        df.iloc[-1, df.columns.get_loc("High")] = max(float(df["High"].iloc[-1]), live_p)
-        df.iloc[-1, df.columns.get_loc("Low")] = min(float(df["Low"].iloc[-1]), live_p)
+
+    if live_p:
+        today_str = (datetime.utcnow() + timedelta(hours=8)).strftime("%Y-%m-%d")
+        if df.index[-1].strftime("%Y-%m-%d") == today_str:
+            df.iloc[-1, df.columns.get_loc("Close")] = live_p
+            df.iloc[-1, df.columns.get_loc("High")] = max(float(df["High"].iloc[-1]), live_h or live_p)
+            df.iloc[-1, df.columns.get_loc("Low")] = min(float(df["Low"].iloc[-1]), live_l or live_p)
+        else:
+            new_row = df.iloc[[-1]].copy()
+            new_row.index = pd.to_datetime([today_str])
+            new_row["Open"], new_row["High"], new_row["Low"], new_row["Close"] = live_p, live_h or live_p, live_l or live_p, live_p
+            df = pd.concat([df, new_row])
+        if live_y and len(df) >= 2:
+            df.iloc[-2, df.columns.get_loc("Close")] = live_y
 
     name, inst_5d = get_stock_name(stock_id), check_inst_buy_5d(stock_id)
     close, open_p, high, low, vol = df["Close"], df["Open"], df["High"], df["Low"], df["Volume"]
@@ -230,7 +239,7 @@ def build_stock_reply_card(s):
     inst_color, inst_text = ("#D32F2F" if s["inst_5d"] > 0 else ("#2E7D32" if s["inst_5d"] < 0 else "#475569"), f"近5日三大法人：{'+' if s['inst_5d'] > 0 else ''}{s['inst_5d']:,} 張") if s["inst_5d"] is not None else ("#475569", "近5日三大法人：盤後更新中")
     chk = lambda ok: "✅" if ok else "❌"
     ma240_txt = f"{s['ma240']:.1f}" if (s["ma240"] is not None and not pd.isna(s["ma240"])) else "—"
-    bubble = {"type": "bubble", "size": "mega", "header": {"type": "box", "layout": "vertical", "backgroundColor": header_bg, "paddingAll": "16px", "contents": [{"type": "text", "text": status_title, "color": title_color, "size": "sm", "weight": "bold"}, {"type": "text", "text": f"{s['id']} {s['name']}", "color": "#FFFFFF", "size": "xxl", "weight": "bold", "margin": "xs"}, {"type": "text", "text": f"現價：{s['close']:.2f} ({pct_sign}{s['pct']:.2f}%) ｜ RSI：{s['rsi']:.1f} ｜ 月乖離：{s['ma20_bias']:+.1f}%", "color": "#F1F5F9", "size": "xs", "margin": "xs", "wrap": True}]}, "body": {"type": "box", "layout": "vertical", "paddingAll": "16px", "contents": [{"type": "text", "text": f"🏦 {inst_text}", "size": "sm", "weight": "bold", "color": inst_color}, {"type": "text", "text": f"📊 {s['bt_label']}", "size": "sm", "weight": "bold", "color": "#1E3A8A", "margin": "xs", "wrap": True}, {"type": "separator", "margin": "md"}, {"type": "box", "layout": "vertical", "margin": "md", "backgroundColor": "#F8FAFC", "paddingAll": "12px", "cornerRadius": "8px", "contents": [{"type": "text", "text": s["action_summary"], "size": "md", "weight": "bold", "color": "#0F172A", "wrap": True}, {"type": "text", "text": f"🟢 買進：{s['buy_advice']}", "size": "sm", "color": "#1E40AF", "weight": "bold", "margin": "md", "wrap": True}, {"type": "text", "text": f"🔴 停利：{s['sell_advice']}", "size": "sm", "color": "#B91C1C", "weight": "bold", "margin": "sm", "wrap": True}, {"type": "text", "text": f"🛡️ 防守/低接：{s['stop_advice']}", "size": "sm", "color": "#15803D", "weight": "bold", "margin": "sm", "wrap": True}]}, {"type": "separator", "margin": "md"}, {"type": "box", "layout": "horizontal", "margin": "md", "backgroundColor": "#F1F5F9", "paddingAll": "8px", "cornerRadius": "6px", "contents": [{"type": "text", "text": f"Fib 0.500\n{s['fib500']:.1f}", "size": "xs", "color": "#334155", "weight": "bold", "align": "center", "wrap": True}, {"type": "text", "text": f"Fib 0.618\n{s['fib618']:.1f}", "size": "xs", "color": "#0F766E", "weight": "bold", "align": "center", "wrap": True}, {"type": "text", "text": f"Fib 0.786\n{s['fib786']:.1f}", "size": "xs", "color": "#B91C1C", "weight": "bold", "align": "center", "wrap": True}]}, {"type": "box", "layout": "horizontal", "margin": "xs", "backgroundColor": "#F8FAFC", "paddingAll": "6px", "cornerRadius": "6px", "contents": [{"type": "text", "text": f"半年線 120MA：{s['ma120']:.1f}", "size": "xs", "color": "#6D28D9", "weight": "bold", "align": "center"}, {"type": "text", "text": f"年線 240MA：{ma240_txt}", "size": "xs", "color": "#475569", "weight": "bold", "align": "center"}]}, {"type": "separator", "margin": "lg"}, {"type": "text", "text": "📋 V6 順勢突破條件檢核：", "size": "sm", "weight": "bold", "color": "#475569", "margin": "md"}, {"type": "text", "text": f"{chk(s['c1'])} 四線多頭＋季線斜率 ({s['ma60_slope']:+.1f}% / 乖離 {s['ma60_bias']:.1f}%)", "size": "sm", "margin": "sm", "color": "#334155", "wrap": True}, {"type": "text", "text": f"{chk(s['c2'])} 前5日箱型壓縮震幅 ({s['box_range']:.1f}% / 需<=8.5%)", "size": "sm", "margin": "xs", "color": "#334155", "wrap": True}, {"type": "text", "text": f"{chk(s['c3'])} 實體飽滿紅K防隔日沖 (漲幅2~8%無長上影)", "size": "sm", "margin": "xs", "color": "#334155", "wrap": True}, {"type": "text", "text": f"{chk(s['c4'])} 突破20日高 {s['break_lvl']:.1f} ＋ 出量 ({s['vol_ratio']:.1f}x)", "size": "sm", "margin": "xs", "color": "#334155", "wrap": True}]}}
+    bubble = {"type": "bubble", "size": "mega", "header": {"type": "box", "layout": "vertical", "backgroundColor": header_bg, "paddingAll": "16px", "contents": [{"type": "text", "text": status_title, "color": title_color, "size": "sm", "weight": "bold"}, {"type": "text", "text": f"{s['id']} {s['name']}", "color": "#FFFFFF", "size": "xxl", "weight": "bold", "margin": "xs"}, {"type": "text", "text": f"現價：{s['close']:.2f} ({pct_sign}{s['pct']:.2f}%) ｜ RSI：{s['rsi']:.1f} ｜ 月乖離：{s['ma20_bias']:+.1f}%", "color": "#F1F5F9", "size": "xs", "margin": "xs", "wrap": True}]}, "body": {"type": "box", "layout": "vertical", "paddingAll": "16px", "contents": [{"type": "text", "text": f"🏦 {inst_text}", "size": "sm", "weight": "bold", "color": inst_color}, {"type": "text", "text": f"📊 {s['bt_label']}", "size": "sm", "weight": "bold", "color": "#1E3A8A", "margin": "xs", "wrap": True}, {"type": "separator", "margin": "md"}, {"type": "box", "layout": "vertical", "margin": "md", "backgroundColor": "#F8FAFC", "paddingAll": "12px", "cornerRadius": "8px", "contents": [{"type": "text", "text": s["action_summary"], "size": "md", "weight": "bold", "color": "#0F172A", "wrap": True}, {"type": "text", "text": f"🟢 買進：{s['buy_advice']}", "size": "sm", "color": "#1E40AF", "weight": "bold", "margin": "md", "wrap": True}, {"type": "text", "text": f"🔴 停利：{s['sell_advice']}", "size": "sm", "color": "#B91C1C", "weight": "bold", "margin": "sm", "wrap": True}, {"type": "text", "text": f"🛡️ 防守/低接：{s['stop_advice']}", "size": "sm", "color": "#15803D", "weight": "bold", "margin": "sm", "wrap": True}]}, {"type": "separator", "margin": "md"}, {"type": "box", "layout": "horizontal", "margin": "md", "backgroundColor": "#F1F5F9", "paddingAll": "8px", "cornerRadius": "6px", "contents": [{"type": "text", "text": f"Fib 0.500\n{s['fib500']:.1f}", "size": "xs", "color": "#334155", "weight": "bold", "align": "center", "wrap": True}, {"type": "text", "text": f"Fib 0.618\n{s['fib618']:.1f}", "size": "xs", "color": "#0F766E", "weight": "bold", "align": "center", "wrap": True}, {"type": "text", "text": f"Fib 0.786\n{s['fib786']:.1f}", "size": "xs", "color": "#B91C1C", "weight": "bold", "align": "center", "wrap": True}]}, {"type": "box", "layout": "horizontal", "margin": "xs", "backgroundColor": "#F8FAFC", "paddingAll": "6px", "cornerRadius": "6px", "contents": [{"type": "text", "text": f"半年線 120MA：{s['ma120']:.1f}", "size": "xs", "color": "#6D28D9", "weight": "bold", "align": "center"}, {"type": "text", "text": f"年線 240MA：{ma240_txt}", "size": "xs", "color": "#475569", "weight": "bold", "align": "center"}]}, {"type": "separator", "margin": "lg"}, {"type": "text", "text": "📋 V6 順勢突破條件檢核：", "size": "sm", "weight": "bold", "color": "#475569", "margin": "md"}, {"type": "text", "text": f"{check_icon(s['c1'])} 四線多頭＋季線斜率 ({s['ma60_slope']:+.1f}% / 乖離 {s['ma60_bias']:.1f}%)", "size": "sm", "margin": "sm", "color": "#334155", "wrap": True}, {"type": "text", "text": f"{check_icon(s['c2'])} 前5日箱型壓縮震幅 ({s['box_range']:.1f}% / 需<=8.5%)", "size": "sm", "margin": "xs", "color": "#334155", "wrap": True}, {"type": "text", "text": f"{check_icon(s['c3'])} 實體飽滿紅K防隔日沖 (漲幅2~8%無長上影)", "size": "sm", "margin": "xs", "color": "#334155", "wrap": True}, {"type": "text", "text": f"{check_icon(s['c4'])} 突破20日高 {s['break_lvl']:.1f} ＋ 出量 ({s['vol_ratio']:.1f}x)", "size": "sm", "margin": "xs", "color": "#334155", "wrap": True}]}}
     return {"type": "flex", "altText": f"{s['id']} {s['name']} 三引擎診斷報告", "contents": bubble}
 
 @app.route("/callback", methods=["POST"])
