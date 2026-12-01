@@ -14,11 +14,11 @@ app = Flask(__name__)
 # ================= 環境變數與自選股設定 =================
 LINE_TOKEN = "".join((os.environ.get("LINE_TOKEN") or "").split())
 FINMIND_TOKEN = "".join((os.environ.get("FINMIND_TOKEN") or "").split())
-FINMIND_URL = "https://finmindtrade.com"
-TWSE_STOCK_URL = "https://twse.com.tw"
-TPEX_STOCK_URL = "https://tpex.org.tw"
-LINE_REPLY_URL = "https://line.me"
-LINE_PUSH_URL = "https://line.me"
+FINMIND_URL = "https://api.finmindtrade.com/api/v4/data"
+TWSE_STOCK_URL = "https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL"
+TPEX_STOCK_URL = "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_quotes"
+LINE_REPLY_URL = "https://api.line.me/v2/bot/message/reply"
+LINE_PUSH_URL = "https://api.line.me/v2/bot/message/push"
 
 DEFAULT_WATCHLIST = [
     "2330", "2317", "2454", "2303", "2382",
