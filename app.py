@@ -138,20 +138,30 @@ def render_chart(df, title):
     fig.update_layout(title=f"📈 {title}", xaxis_rangeslider_visible=False, height=460, margin=dict(l=15, r=15, t=40, b=30), legend=dict(orientation="h", y=1.02), xaxis=dict(type="category", nticks=12))
     st.plotly_chart(fig, use_container_width=True)
 
-@st.cache_data(ttl=55)
+@st.cache_data(ttl=30)
 def get_twii(lb=60):
     try:
         df = yf.download("^TWII", period="18mo", progress=False, auto_adjust=True)
         if isinstance(df.columns, pd.MultiIndex): df.columns = df.columns.get_level_values(0)
         if len(df) < 60: return None
         lp, lprev = None, None
+        hdr = {"User-Agent": "Mozilla/5.0"}
         try:
-            r = requests.get("https://twse.com.tw", headers={"User-Agent": "Mozilla/5.0"}, timeout=5).json()
+            s = requests.Session()
+            s.get("https://twse.com.tw", headers=hdr, timeout=4)
+            r = s.get("https://twse.com.tw", headers=hdr, timeout=4).json()
             if r.get("msgArray"):
                 info = r["msgArray"][0]
-                if info.get("z", "-") != "-": lp = float(info["z"])
-                if info.get("y", "-") != "-": lprev = float(info["y"])
+                if info.get("z", "-") not in ("-", ""): lp = float(info["z"])
+                if info.get("y", "-") not in ("-", ""): lprev = float(info["y"])
         except Exception: pass
+        if lp is None:
+            try:
+                yr = requests.get("https://yahoo.com", headers=hdr, timeout=4).json()
+                meta = yr["chart"]["result"][0]["meta"]
+                lp = float(meta["regularMarketPrice"])
+                lprev = float(meta.get("previousClose") or meta.get("chartPreviousClose"))
+            except Exception: pass
         cs = df["Close"].copy()
         if lp:
             cc, pc = lp, (lprev or float(cs.iloc[-1]))
