@@ -1,15 +1,17 @@
 import os
 import re
+import json
 import time
 import requests
 import yfinance as yf
 import pandas as pd
 from datetime import datetime, timedelta
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from flask import Flask, request
 
 app = Flask(__name__)
 
-# ================= 環境變數設定 =================
+# ================= 環境變數與自選股設定 =================
 LINE_TOKEN = "".join((os.environ.get("LINE_TOKEN") or "").split())
 FINMIND_TOKEN = "".join((os.environ.get("FINMIND_TOKEN") or "").split())
 FINMIND_URL = "https://api.finmindtrade.com/api/v4/data"
@@ -17,6 +19,41 @@ TWSE_STOCK_URL = "https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL"
 TPEX_STOCK_URL = "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_quotes"
 LINE_REPLY_URL = "https://api.line.me/v2/bot/message/reply"
 LINE_PUSH_URL = "https://api.line.me/v2/bot/message/push"
+
+DEFAULT_WATCHLIST = [
+    "2330", "2317", "2454", "2303", "2382",
+    "3231", "2603", "2881", "2882", "3017"
+]
+env_wl = os.environ.get("WATCHLIST", "").strip()
+BASE_WATCHLIST = [s.strip() for s in re.split(r"[,，\s]+", env_wl) if re.fullmatch(r"\d{4}", s.strip())] or DEFAULT_WATCHLIST
+
+WATCHLIST_FILE = "user_watchlists.json"
+USER_WATCHLISTS = {}
+
+def load_watchlists():
+    global USER_WATCHLISTS
+    if os.path.exists(WATCHLIST_FILE):
+        try:
+            with open(WATCHLIST_FILE, "r", encoding="utf-8") as f:
+                USER_WATCHLISTS = json.load(f)
+        except Exception:
+            USER_WATCHLISTS = {}
+
+def save_watchlists():
+    try:
+        with open(WATCHLIST_FILE, "w", encoding="utf-8") as f:
+            json.dump(USER_WATCHLISTS, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        print("儲存自選股失敗:", e)
+
+def get_user_watchlist(user_id):
+    key = user_id or "default"
+    if key not in USER_WATCHLISTS:
+        USER_WATCHLISTS[key] = list(BASE_WATCHLIST)
+        save_watchlists()
+    return USER_WATCHLISTS[key]
+
+load_watchlists()
 
 STOCK_NAME_CACHE = {}
 CACHE_EXPIRE_TS = 0
@@ -322,7 +359,7 @@ def run_left_oversold_backtest(df):
     return len(trades), len(wins) / len(trades) * 100, sum(trades) / len(trades)
 
 
-def analyze_single_stock_v6(stock_id):
+def analyze_single_stock_v6(stock_id, include_backtest=True, include_inst=True):
     df = yf.download(f"{stock_id}.TW", period="2y", progress=False, auto_adjust=True)
     if df.empty:
         df = yf.download(f"{stock_id}.TWO", period="2y", progress=False, auto_adjust=True)
@@ -365,7 +402,7 @@ def analyze_single_stock_v6(stock_id):
             df.iloc[-2, df.columns.get_loc("Close")] = live_y
 
     name = get_stock_name(stock_id)
-    inst_5d = check_inst_buy_5d(stock_id)
+    inst_5d = check_inst_buy_5d(stock_id) if include_inst else None
 
     close, open_p, high, low, vol = df["Close"], df["Open"], df["High"], df["Low"], df["Volume"]
     curr_c, c_prev = float(close.iloc[-1]), float(close.iloc[-2])
@@ -434,29 +471,34 @@ def analyze_single_stock_v6(stock_id):
     init_stop = max(curr_l * 0.99, curr_c - 1.8 * curr_atr, curr_c * 0.945)
     trail_ref = max(ma20, curr_c - 2.2 * curr_atr)
 
-    v6_cnt, v6_win, v6_ret = run_v6_backtest(df)
-    reb_cnt, reb_win, reb_ret = run_fib_rebound_backtest(df)
-    left_cnt, left_win, left_ret = run_left_oversold_backtest(df)
+    if include_backtest:
+        v6_cnt, v6_win, v6_ret = run_v6_backtest(df)
+        reb_cnt, reb_win, reb_ret = run_fib_rebound_backtest(df)
+        left_cnt, left_win, left_ret = run_left_oversold_backtest(df)
 
-    if is_v6_pass or (v6_cnt > 0 and curr_c >= ma20):
-        bt_label = f"V6突破回測 {v6_cnt}次｜勝率 {v6_win:.0f}%｜均報 {v6_ret:+.1f}%"
-    elif is_left_buy_ready and left_cnt > 0:
-        bt_label = f"左側超跌回測 {left_cnt}次｜勝率 {left_win:.0f}%｜均報 {left_ret:+.1f}%"
-    elif reb_cnt > 0:
-        bt_label = f"黃金分割反彈回測 {reb_cnt}次｜勝率 {reb_win:.0f}%｜均報 {reb_ret:+.1f}%"
-    elif left_cnt > 0:
-        bt_label = f"左側超跌回測 {left_cnt}次｜勝率 {left_win:.0f}%｜均報 {left_ret:+.1f}%"
+        if is_v6_pass or (v6_cnt > 0 and curr_c >= ma20):
+            bt_label = f"V6突破回測 {v6_cnt}次｜勝率 {v6_win:.0f}%｜均報 {v6_ret:+.1f}%"
+        elif is_left_buy_ready and left_cnt > 0:
+            bt_label = f"左側超跌回測 {left_cnt}次｜勝率 {left_win:.0f}%｜均報 {left_ret:+.1f}%"
+        elif reb_cnt > 0:
+            bt_label = f"黃金分割反彈回測 {reb_cnt}次｜勝率 {reb_win:.0f}%｜均報 {reb_ret:+.1f}%"
+        elif left_cnt > 0:
+            bt_label = f"左側超跌回測 {left_cnt}次｜勝率 {left_win:.0f}%｜均報 {left_ret:+.1f}%"
+        else:
+            bt_label = "近 2 年無完全吻合之波段訊號"
     else:
-        bt_label = "近 2 年無完全吻合之波段訊號"
+        bt_label = ""
 
     if is_v6_pass:
         mode = "BREAKOUT"
+        short_tag = "🚀V6突破"
         action_summary = "🚀 符合 V6 順勢突破！多頭點火可順勢進場。"
         buy_advice = f"{curr_c * 0.995:.1f} ~ {curr_c * 1.01:.1f} 元（突破確認區）"
         sell_advice = f"波段不設限，跌破 {trail_ref:.1f} 元再移動停利"
         stop_advice = f"持股破 {init_stop:.1f} 元停損；空手若跌破後「站回 {init_stop:.1f} 元」可抓破底翻買點"
     elif is_left_buy_ready:
         mode = "LEFT_BUY"
+        short_tag = "🧲左側低接"
         sup_lvl = "年線 240MA" if near_ma240 else ("半年線 120MA" if near_ma120 else "Fib 0.786 深水區")
         left_stop = curr_c * 0.955
         target_bounce = min(ma20, curr_c * 1.08)
@@ -466,6 +508,7 @@ def analyze_single_stock_v6(stock_id):
         stop_advice = f"嚴守 -4.5% 硬停損（跌破 {left_stop:.1f} 元無條件出場）"
     elif is_rebound_ready:
         mode = "REBOUND"
+        short_tag = "📐黃金反彈"
         hit_lvl = "0.618 黃金深水區" if near_fib618 else "0.500 半山腰支撐"
         reb_stop = max(fib786, curr_c * 0.945)
         action_summary = f"📐 觸及 {hit_lvl} 且季線向上止跌，可輕倉搶反彈！"
@@ -474,6 +517,7 @@ def analyze_single_stock_v6(stock_id):
         stop_advice = f"持股破 {reb_stop:.1f} 元停損；空手若跌破後「站回 {reb_stop:.1f} 元」可抓破底翻買點"
     else:
         mode = "WAIT"
+        short_tag = "⏳觀望"
         if curr_c > fib500:
             next_fib_txt = f"0.500 支撐 {fib500:.1f} 元"
             reb_stop = fib618
@@ -489,7 +533,7 @@ def analyze_single_stock_v6(stock_id):
         stop_advice = f"持股破 {reb_stop:.1f} 元停損；空手若跌破後「站回 {reb_stop:.1f} 元」可抓破底翻買點"
 
     return {
-        "id": stock_id, "name": name, "inst_5d": inst_5d, "mode": mode,
+        "id": stock_id, "name": name, "inst_5d": inst_5d, "mode": mode, "short_tag": short_tag,
         "is_live": is_live,
         "close": curr_c, "pct": pct_chg, "rsi": rsi,
         "vol_ratio": vol_ratio, "box_range": box_range, "ma60_slope": ma60_slope,
@@ -502,7 +546,7 @@ def analyze_single_stock_v6(stock_id):
     }
 
 
-def build_stock_reply_card(s):
+def build_stock_reply_card(s, in_watchlist=False):
     if s["mode"] == "BREAKOUT":
         header_bg, status_title, title_color = "#B91C1C", "🚀 符合 V6 順勢突破買點！", "#FDE047"
     elif s["mode"] == "LEFT_BUY":
@@ -525,6 +569,28 @@ def build_stock_reply_card(s):
 
     check_icon = lambda ok: "✅" if ok else "❌"
     ma240_txt = f"{s['ma240']:.1f}" if (s["ma240"] is not None and not pd.isna(s["ma240"])) else "—"
+
+    wl_btn = {
+        "type": "button",
+        "style": "secondary" if in_watchlist else "primary",
+        "color": "#64748B" if in_watchlist else "#0F766E",
+        "height": "sm",
+        "action": {
+            "type": "message",
+            "label": "➖ 移出自選股" if in_watchlist else "➕ 加入自選股",
+            "text": f"刪除 {s['id']}" if in_watchlist else f"新增 {s['id']}"
+        }
+    }
+    scan_btn = {
+        "type": "button",
+        "style": "secondary",
+        "height": "sm",
+        "action": {
+            "type": "message",
+            "label": "📋 掃描自選股",
+            "text": "掃描"
+        }
+    }
 
     bubble = {
         "type": "bubble",
@@ -575,9 +641,176 @@ def build_stock_reply_card(s):
                 {"type": "text", "text": f"{check_icon(s['c3'])} 實體飽滿紅K防隔日沖 (漲幅2~8%無長上影)", "size": "sm", "margin": "xs", "color": "#334155", "wrap": True},
                 {"type": "text", "text": f"{check_icon(s['c4'])} 突破20日高 {s['break_lvl']:.1f} ＋ 出量 ({s['vol_ratio']:.1f}x)", "size": "sm", "margin": "xs", "color": "#334155", "wrap": True},
             ]
+        },
+        "footer": {
+            "type": "box",
+            "layout": "horizontal",
+            "spacing": "sm",
+            "paddingAll": "12px",
+            "contents": [wl_btn, scan_btn]
         }
     }
     return {"type": "flex", "altText": f"{s['id']} {s['name']} 三引擎診斷報告", "contents": bubble}
+
+
+def scan_watchlist(stock_ids):
+    """併發掃描多檔自選股並依訊號優先度排序"""
+    if not stock_ids:
+        return []
+    priority = {"BREAKOUT": 0, "LEFT_BUY": 1, "REBOUND": 2, "WAIT": 3}
+    results = []
+    get_stock_name(stock_ids[0])
+    with ThreadPoolExecutor(max_workers=5) as executor:
+        future_map = {
+            executor.submit(analyze_single_stock_v6, sid, False, False): sid
+            for sid in stock_ids
+        }
+        for fut in as_completed(future_map):
+            try:
+                res = fut.result()
+                if res:
+                    results.append(res)
+            except Exception as e:
+                print(f"掃描 {future_map[fut]} 失敗: {e}")
+    results.sort(key=lambda x: (priority.get(x["mode"], 9), -x["pct"]))
+    return results
+
+
+def build_watchlist_scan_card(results, title_text="📋 自選股三引擎快篩總覽"):
+    """組裝自選股清單掃描的 Flex Message 卡片（點擊任一檔可直接查詢詳細診斷）"""
+    now_tw = (datetime.utcnow() + timedelta(hours=8)).strftime("%m/%d %H:%M")
+    triggered = [r for r in results if r["mode"] != "WAIT"]
+
+    mode_badge_color = {
+        "BREAKOUT": "#B91C1C",
+        "LEFT_BUY": "#B45309",
+        "REBOUND": "#0F766E",
+        "WAIT": "#64748B"
+    }
+
+    rows = []
+    for r in results:
+        pct_sign = "+" if r["pct"] >= 0 else ""
+        pct_color = "#DC2626" if r["pct"] > 0 else ("#16A34A" if r["pct"] < 0 else "#475569")
+        live_dot = "⚡" if r.get("is_live") else ""
+        row_bg = "#FFFBEB" if r["mode"] != "WAIT" else "#FFFFFF"
+
+        rows.append({
+            "type": "box",
+            "layout": "horizontal",
+            "backgroundColor": row_bg,
+            "paddingAll": "8px",
+            "cornerRadius": "6px",
+            "margin": "xs",
+            "action": {
+                "type": "message",
+                "label": f"查詢 {r['id']}",
+                "text": r["id"]
+            },
+            "contents": [
+                {
+                    "type": "box",
+                    "layout": "vertical",
+                    "flex": 4,
+                    "contents": [
+                        {"type": "text", "text": f"{r['id']} {r['name']}", "size": "sm", "weight": "bold", "color": "#0F172A"},
+                        {"type": "text", "text": f"RSI {r['rsi']:.0f} ｜ 量比 {r['vol_ratio']:.1f}x", "size": "xxs", "color": "#64748B"}
+                    ]
+                },
+                {
+                    "type": "box",
+                    "layout": "vertical",
+                    "flex": 3,
+                    "alignItems": "flex-end",
+                    "contents": [
+                        {"type": "text", "text": f"{live_dot}{r['close']:.2f}", "size": "sm", "weight": "bold", "color": "#0F172A"},
+                        {"type": "text", "text": f"{pct_sign}{r['pct']:.2f}%", "size": "xs", "weight": "bold", "color": pct_color}
+                    ]
+                },
+                {
+                    "type": "box",
+                    "layout": "vertical",
+                    "flex": 3,
+                    "justifyContent": "center",
+                    "alignItems": "flex-end",
+                    "contents": [
+                        {"type": "text", "text": r["short_tag"], "size": "xs", "weight": "bold", "color": mode_badge_color.get(r["mode"], "#64748B")}
+                    ]
+                }
+            ]
+        })
+
+    if not rows:
+        rows.append({"type": "text", "text": "📭 自選股清單目前為空，請輸入「新增 2330」加入股票。", "size": "sm", "color": "#64748B", "wrap": True})
+
+    bubble = {
+        "type": "bubble",
+        "size": "mega",
+        "header": {
+            "type": "box",
+            "layout": "vertical",
+            "backgroundColor": "#0F172A",
+            "paddingAll": "16px",
+            "contents": [
+                {"type": "text", "text": f"⏱️ 更新時間：{now_tw}（點擊個股看詳細）", "color": "#93C5FD", "size": "xs", "weight": "bold"},
+                {"type": "text", "text": title_text, "color": "#FFFFFF", "size": "xl", "weight": "bold", "margin": "xs"},
+                {"type": "text", "text": f"共掃描 {len(results)} 檔 ｜ 觸發訊號：{len(triggered)} 檔", "color": "#FDE047" if triggered else "#CBD5E1", "size": "xs", "weight": "bold", "margin": "xs"}
+            ]
+        },
+        "body": {
+            "type": "box",
+            "layout": "vertical",
+            "paddingAll": "12px",
+            "contents": rows
+        },
+        "footer": {
+            "type": "box",
+            "layout": "vertical",
+            "paddingAll": "10px",
+            "contents": [
+                {"type": "text", "text": "💡 指令：新增 2330 ｜ 刪除 2330 ｜ 清單 ｜ 重設自選", "size": "xxs", "color": "#64748B", "align": "center", "wrap": True}
+            ]
+        }
+    }
+    return {"type": "flex", "altText": f"{title_text}（觸發 {len(triggered)} 檔）", "contents": bubble}
+
+
+def format_watchlist_summary(wl):
+    if not wl:
+        return "📭 你的自選股清單目前是空的。\n輸入「新增 2330 2303」可加入股票，或輸入「重設自選」恢復預設清單。"
+    lines = [f"• {sid} {get_stock_name(sid)}" for sid in wl]
+    return (
+        f"📋 目前自選股清單（共 {len(wl)}/15 檔）：\n"
+        + "\n".join(lines)
+        + "\n\n💡 常用指令：\n"
+        "• 輸入「掃描」：一鍵快篩所有自選股\n"
+        "• 輸入「新增 2330 2603」：加入清單\n"
+        "• 輸入「刪除 2330」：移出清單\n"
+        "• 輸入「重設自選」：恢復預設清單"
+    )
+
+
+def send_line_reply(reply_token, user_id, messages):
+    headers = {"Content-Type": "application/json", "Authorization": f"Bearer {LINE_TOKEN}"}
+    sent = False
+    if reply_token:
+        r = requests.post(
+            LINE_REPLY_URL,
+            headers=headers,
+            json={"replyToken": reply_token, "messages": messages},
+            timeout=15
+        )
+        print("LINE Reply 結果：", r.status_code, r.text)
+        if r.status_code == 200:
+            sent = True
+    if not sent and user_id:
+        r2 = requests.post(
+            LINE_PUSH_URL,
+            headers=headers,
+            json={"to": user_id, "messages": messages},
+            timeout=15
+        )
+        print("LINE Push 備援結果：", r2.status_code, r2.text)
 
 
 @app.route("/callback", methods=["POST"])
@@ -591,41 +824,114 @@ def callback():
             user_text = event["message"]["text"].strip()
             user_id = event.get("source", {}).get("userId")
             reply_token = event.get("replyToken")
+            wl = get_user_watchlist(user_id)
 
-            match = re.search(r"\b(\d{4})\b", user_text)
-            if match and (reply_token or user_id):
-                stock_id = match.group(1)
-                print(f"收到查詢：{stock_id}，來自：{user_id}")
+            # 指令 A：查看目前自選股清單或指令說明
+            if re.fullmatch(r"(清單|列表|自選清單|我的自選|list|help|\?|？|說明|指令)", user_text, re.IGNORECASE):
+                msg = {"type": "text", "text": format_watchlist_summary(wl)}
+                send_line_reply(reply_token, user_id, [msg])
+                continue
+
+            # 指令 B：重設自選股為預設值
+            if re.fullmatch(r"(重設自選|重置自選|恢復預設|reset)", user_text, re.IGNORECASE):
+                USER_WATCHLISTS[user_id or "default"] = list(BASE_WATCHLIST)
+                save_watchlists()
+                msg = {"type": "text", "text": "✅ 已將自選股恢復為預設清單：\n" + format_watchlist_summary(USER_WATCHLISTS[user_id or "default"])}
+                send_line_reply(reply_token, user_id, [msg])
+                continue
+
+            # 指令 C：清空自選股
+            if re.fullmatch(r"(清空自選|清除自選|clear)", user_text, re.IGNORECASE):
+                USER_WATCHLISTS[user_id or "default"] = []
+                save_watchlists()
+                msg = {"type": "text", "text": "🗑️ 已清空你的自選股清單。\n隨時可輸入「新增 2330」重新加入。"}
+                send_line_reply(reply_token, user_id, [msg])
+                continue
+
+            # 指令 D：新增自選股（支援「新增 2330」、「+2330」、「加入 2330 2603」、「add 2330」）
+            add_match = re.match(r"^(?:新增|加入|add|\+)\s*(.+)$", user_text, re.IGNORECASE)
+            if add_match:
+                codes = list(dict.fromkeys(re.findall(r"\b(\d{4})\b", add_match.group(1))))
+                if not codes:
+                    msg = {"type": "text", "text": "⚠️ 請輸入正確的 4 碼股票代號，例如：新增 2330 2603"}
+                else:
+                    added, existed, skipped = [], [], []
+                    for sid in codes:
+                        if sid in wl:
+                            existed.append(f"{sid} {get_stock_name(sid)}")
+                        elif len(wl) >= 15:
+                            skipped.append(sid)
+                        else:
+                            wl.append(sid)
+                            added.append(f"{sid} {get_stock_name(sid)}")
+                    save_watchlists()
+                    parts = []
+                    if added:
+                        parts.append("✅ 已加入自選股：\n" + "\n".join(f"• {x}" for x in added))
+                    if existed:
+                        parts.append("ℹ️ 已在清單中：\n" + "\n".join(f"• {x}" for x in existed))
+                    if skipped:
+                        parts.append("⚠️ 自選股上限為 15 檔，未加入：" + ", ".join(skipped))
+                    parts.append(f"\n📊 目前共 {len(wl)}/15 檔（輸入「掃描」立即快篩）")
+                    msg = {"type": "text", "text": "\n".join(parts)}
+                send_line_reply(reply_token, user_id, [msg])
+                continue
+
+            # 指令 E：刪除自選股（支援「刪除 2330」、「移除 2330」、「-2330」、「del 2330」）
+            del_match = re.match(r"^(?:刪除|移除|移出|delete|del|remove|-)\s*(.+)$", user_text, re.IGNORECASE)
+            if del_match:
+                codes = list(dict.fromkeys(re.findall(r"\b(\d{4})\b", del_match.group(1))))
+                if not codes:
+                    msg = {"type": "text", "text": "⚠️ 請輸入要刪除的 4 碼股票代號，例如：刪除 2330"}
+                else:
+                    removed, not_found = [], []
+                    for sid in codes:
+                        if sid in wl:
+                            wl.remove(sid)
+                            removed.append(f"{sid} {get_stock_name(sid)}")
+                        else:
+                            not_found.append(sid)
+                    save_watchlists()
+                    parts = []
+                    if removed:
+                        parts.append("🗑️ 已移出自選股：\n" + "\n".join(f"• {x}" for x in removed))
+                    if not_found:
+                        parts.append("ℹ️ 不在清單中：" + ", ".join(not_found))
+                    parts.append(f"\n📊 目前剩餘 {len(wl)}/15 檔（輸入「清單」查看全部）")
+                    msg = {"type": "text", "text": "\n".join(parts)}
+                send_line_reply(reply_token, user_id, [msg])
+                continue
+
+            # 指令 F：掃描個人自選股清單
+            if re.fullmatch(r"(掃描|自選|自選股|快篩|watchlist|scan)", user_text, re.IGNORECASE):
+                print(f"執行自選股掃描 ({user_id})：{wl}")
+                results = scan_watchlist(wl)
+                msg = build_watchlist_scan_card(results, f"📋 我的自選股掃描 ({len(wl)} 檔)")
+                send_line_reply(reply_token, user_id, [msg])
+                continue
+
+            # 指令 G：單檔詳細診斷 或 臨時多檔快篩
+            stock_ids = list(dict.fromkeys(re.findall(r"\b(\d{4})\b", user_text)))
+            if len(stock_ids) >= 2:
+                target_ids = stock_ids[:15]
+                print(f"執行臨時多檔掃描：{target_ids}")
+                results = scan_watchlist(target_ids)
+                msg = build_watchlist_scan_card(results, f"🔎 臨時清單掃描 ({len(target_ids)} 檔)")
+                send_line_reply(reply_token, user_id, [msg])
+            elif len(stock_ids) == 1:
+                stock_id = stock_ids[0]
+                print(f"收到單檔查詢：{stock_id}，來自：{user_id}")
                 try:
-                    res = analyze_single_stock_v6(stock_id)
+                    res = analyze_single_stock_v6(stock_id, include_backtest=True, include_inst=True)
                     if res:
-                        msg = build_stock_reply_card(res)
+                        msg = build_stock_reply_card(res, in_watchlist=(stock_id in wl))
                     else:
                         msg = {"type": "text", "text": f"❌ 找不到代號 {stock_id} 或上市櫃資料不足 125 個交易日。"}
                 except Exception as e:
                     print("分析錯誤：", e)
                     msg = {"type": "text", "text": f"⚠️ 分析 {stock_id} 時發生錯誤：{e}"}
+                send_line_reply(reply_token, user_id, [msg])
 
-                headers = {"Content-Type": "application/json", "Authorization": f"Bearer {LINE_TOKEN}"}
-                sent = False
-                if reply_token:
-                    r = requests.post(
-                        LINE_REPLY_URL,
-                        headers=headers,
-                        json={"replyToken": reply_token, "messages": [msg]},
-                        timeout=15
-                    )
-                    print("LINE Reply 結果：", r.status_code, r.text)
-                    if r.status_code == 200:
-                        sent = True
-                if not sent and user_id:
-                    r2 = requests.post(
-                        LINE_PUSH_URL,
-                        headers=headers,
-                        json={"to": user_id, "messages": [msg]},
-                        timeout=15
-                    )
-                    print("LINE Push 備援結果：", r2.status_code, r2.text)
     return "OK"
 
 
