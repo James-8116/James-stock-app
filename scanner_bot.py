@@ -338,9 +338,25 @@ def build_box(title, color, items):
                 {
                     "type": "box",
                     "layout": "horizontal",
+                    "alignItems": "center",
                     "contents": [
-                        {"type": "text", "text": f"{x['id']} {x['name']} {pat}".strip(), "weight": "bold", "size": "sm", "color": "#0F172A", "flex": 6, "wrap": True},
-                        {"type": "text", "text": x["pstr"], "size": "xs", "color": "#DC2626" if "+" in x["pstr"] else "#16A34A", "align": "end", "flex": 4}
+                        {"type": "text", "text": f"{x['id']} {x['name']} {pat}".strip(), "weight": "bold", "size": "sm", "color": "#0F172A", "flex": 5, "wrap": True},
+                        {"type": "text", "text": x["pstr"], "size": "xs", "color": "#DC2626" if "+" in x["pstr"] else "#16A34A", "align": "end", "flex": 3},
+                        {
+                            "type": "box",
+                            "layout": "vertical",
+                            "flex": 1,
+                            "margin": "sm",
+                            "backgroundColor": "#0F766E",
+                            "cornerRadius": "4px",
+                            "paddingAll": "2px",
+                            "alignItems": "center",
+                            "justifyContent": "center",
+                            "action": {"type": "message", "label": f"新增 {x['id']}", "text": f"新增 {x['id']}"},
+                            "contents": [
+                                {"type": "text", "text": "＋", "size": "sm", "weight": "bold", "color": "#FFFFFF", "align": "center"}
+                            ]
+                        }
                     ]
                 },
                 {"type": "text", "text": f"買點: {x['buy']} ｜ 停利: {x['sell']}", "size": "xs", "color": "#334155", "margin": "xs", "wrap": True},
