@@ -366,7 +366,10 @@ if twii:
     else:
         st.success(f"🟢 **多頭順風環境**：指數站穩季線（{twii['ma60']:,.0f}）之上，62.1% 高勝率＋移動保本（+6.5% 啟動鎖利 +2.5%）參數已啟用。")
 
-t1, t2, t3 = st.tabs(["🚀 三引擎全天候選股", "📊 2 年歷史回測驗證", "🔔 自選股階梯支撐監控"])
+if st.query_params.get("watch", "").strip():
+    t3, t1, t2 = st.tabs(["🔔 自選股階梯支撐監控", "🚀 三引擎全天候選股", "📊 2 年歷史回測驗證"])
+else:
+    t1, t2, t3 = st.tabs(["🚀 三引擎全天候選股", "📊 2 年歷史回測驗證", "🔔 自選股階梯支撐監控"])
 
 with t1:
     b1, b2 = st.columns(2)
@@ -407,13 +410,11 @@ with t1:
             pstr = " ".join(ptags) if ptags else "—"
             box_r = (float(hi.iloc[-6:-1].max()) - float(lo.iloc[-6:-1].min())) / max(float(lo.iloc[-6:-1].min()), 1e-6)
 
-            # 引擎 A：順勢主升段突破（季線斜率 >= 1.5%，含看漲旗型／W底放寬箱型限制）
             is_pat_bo = any(k in pstr for k in ("看漲旗型", "W底突破", "上升三角", "築底突破"))
             if cc > m20 > m60 > m120 and (m60 - m60_20) / m60_20 >= 0.015 and b60 <= 0.22 and (box_r <= 0.095 or is_pat_bo) and cc > float(cl.iloc[-21:-1].max()) and cc > co and (ch - cc) <= (cc - co) * 0.40 and 1.8 <= pct <= 9.0 and vr >= 1.20 and 52 <= rsi <= 76:
                 lbl = f"{info['id']} {info['name']} 🚀突破"
                 bo.append({"代號": info["id"], "名稱": f"{info['name']} 🚀突破", "即時型態": pstr, "技術位階": f"量比 {vr:.1f}x / RSI {rsi:.0f}", "現價": f"{cc:.1f} ({pct:+.1f}%)", "建議買點": f"{cc*0.995:.1f}~{cc*1.01:.1f}", "抱波段賣點": f"漲6.5%鎖利{cc*1.025:.1f}｜過月守5日({max(m5, cc-2*atr):.1f})", "雙重防守": f"收盤破 {cc*0.935:.1f} (-6.5%)", "sk": pbonus + vr * 10, "_df": df, "_lbl": lbl})
 
-            # 引擎 B：黃金分割＋季線共振（站上5日線或長下影止跌＋RSI勾頭）
             h60, l60 = float(hi.iloc[-60:].max()), float(lo.iloc[-60:].min())
             sw = h60 - l60
             if sw > 0 and m60 > m60_20:
@@ -426,7 +427,6 @@ with t1:
                     lbl = f"{info['id']} {info['name']} {tag}"
                     rb.append({"代號": info["id"], "名稱": f"{info['name']} {tag}", "即時型態": pstr, "技術位階": f"{'季線共振' if conf else 'Fib支撐'} / RSI {rsi:.0f}", "現價": f"{cc:.1f} ({pct:+.1f}%)", "建議買點": f"{hf*0.99:.1f}~{hf*1.005:.1f}", "抱波段賣點": f"觸月線({m20:.1f})落袋｜漲6.5%鎖利{cc*1.025:.1f}", "雙重防守": f"收盤破 {max(f7, cc*0.935):.1f} (-6.5%)", "sk": pbonus + (100 if conf else 0) + (50 - rsi), "_df": df, "_lbl": lbl})
 
-            # 引擎 C：高勝率左側超跌低接（站上5日線＋RSI勾頭＋年線趨勢保護＋收盤停損）
             if sw > 0:
                 f7 = h60 - sw * 0.786
                 n120 = abs(cc - m120) / m120 <= 0.035 or abs(clow - m120) / m120 <= 0.035
@@ -456,19 +456,50 @@ with t1:
             for x in grp:
                 charts[x["_lbl"]] = (x["_df"], f"{x['_lbl']} — {x['現價']}")
 
+        if "wcodes" not in st.session_state:
+            q_init = st.query_params.get("watch", "")
+            st.session_state["wcodes"] = [x.strip() for x in (q_init.split(",") if q_init else ["2330", "2303"]) if x.strip().isdigit()]
+
         sections = [(f"🧲 引擎 C：高勝率超跌止跌低接 TOP {top_n}", "觸及半年線/年線/Fib 0.786 支撐，且站上 5 日線＋RSI 勾頭確認", lb, "ec-amber"), (f"📉 引擎 B：黃金分割＋季線共振 TOP {top_n}", "季線上揚回測 Fib 0.5/0.618 且 RSI 勾頭向上", rb, "ec-green"), (f"🚀 引擎 A：順勢突破／旗型W底 TOP {top_n}", "均線多頭排列，帶量創 20 日新高或看漲旗型／W底突破", bo, "ec-blue")]
         if not is_bear:
             sections = [sections[2], sections[1], sections[0]]
-        for title, desc, items, css in sections:
+        for idx_s, (title, desc, items, css) in enumerate(sections):
             st.markdown(f'<div class="ec {css}"><div class="et">{title}（符合 {len(items)} 檔）</div><p class="ed">{desc}</p></div>', unsafe_allow_html=True)
             if items:
-                st.dataframe(pd.DataFrame(items[:top_n])[["代號", "名稱", "即時型態", "5日法人", "技術位階", "現價", "建議買點", "抱波段賣點", "雙重防守"]], use_container_width=True, hide_index=True)
+                df_show = pd.DataFrame(items[:top_n])[["代號", "名稱", "即時型態", "5日法人", "技術位階", "現價", "建議買點", "抱波段賣點", "雙重防守"]].copy()
+                df_show.insert(0, "＋自選", df_show["代號"].isin(st.session_state["wcodes"]))
+                edited_df = st.data_editor(
+                    df_show,
+                    key=f"ed_sec_{idx_s}",
+                    use_container_width=True,
+                    hide_index=True,
+                    disabled=["代號", "名稱", "即時型態", "5日法人", "技術位階", "現價", "建議買點", "抱波段賣點", "雙重防守"],
+                    column_config={"＋自選": st.column_config.CheckboxColumn("＋加入自選", help="勾選即加入自選股清單", default=False)}
+                )
+                changed = False
+                for _, r_row in edited_df.iterrows():
+                    sid = str(r_row["代號"])
+                    if r_row["＋自選"] and sid not in st.session_state["wcodes"]:
+                        st.session_state["wcodes"].append(sid)
+                        st.toast(f"✅ 已將 {sid} 加入自選股清單！")
+                        changed = True
+                    elif not r_row["＋自選"] and sid in st.session_state["wcodes"]:
+                        st.session_state["wcodes"].remove(sid)
+                        st.toast(f"➖ 已將 {sid} 移出自選股清單")
+                        changed = True
+                if changed:
+                    if st.session_state["wcodes"]:
+                        st.query_params["watch"] = ",".join(st.session_state["wcodes"])
+                    elif "watch" in st.query_params:
+                        del st.query_params["watch"]
+                    st.rerun()
             else:
                 st.info("今日無符合條件之標的。")
         if charts:
             st.divider()
             sel = st.selectbox("🕯️ 選擇檢視五線譜 K 線標的：", list(charts.keys()))
             render_chart(*charts[sel])
+
 
 with t2:
     st.subheader("📊 2 年歷史勝率與抱波段回測（40 檔代表性電子股，已扣 0.585% 交易成本）")
