@@ -756,9 +756,10 @@ def scan_watchlist(stock_ids):
     results.sort(key=lambda x: (priority.get(x["mode"], 9), -x["pct"]))
     return results
 def build_watchlist_scan_card(results, title_text="📋 自選股三引擎快篩總覽"):
-    """組裝自選股清單掃描的 Flex Message 卡片（點擊任一檔可直接查詢詳細診斷）"""
+    """組裝自選股清單掃描的 Flex Message 卡片（含一鍵「＋」加入自選與同步開啟看板按鈕）"""
     now_tw = (datetime.utcnow() + timedelta(hours=8)).strftime("%m/%d %H:%M")
     triggered = [r for r in results if r["mode"] != "WAIT"]
+    app_url = os.environ.get("STREAMLIT_APP_URL", "https://streamlit.app")
 
     mode_badge_color = {
         "BREAKOUT": "#B91C1C",
@@ -777,20 +778,17 @@ def build_watchlist_scan_card(results, title_text="📋 自選股三引擎快篩
         rows.append({
             "type": "box",
             "layout": "horizontal",
+            "alignItems": "center",
             "backgroundColor": row_bg,
             "paddingAll": "8px",
             "cornerRadius": "6px",
             "margin": "xs",
-            "action": {
-                "type": "message",
-                "label": f"查詢 {r['id']}",
-                "text": r["id"]
-            },
             "contents": [
                 {
                     "type": "box",
                     "layout": "vertical",
                     "flex": 4,
+                    "action": {"type": "message", "label": f"查詢 {r['id']}", "text": r["id"]},
                     "contents": [
                         {"type": "text", "text": f"{r['id']} {r['name']}", "size": "sm", "weight": "bold", "color": "#0F172A"},
                         {"type": "text", "text": f"RSI {r['rsi']:.0f} ｜ 量比 {r['vol_ratio']:.1f}x", "size": "xxs", "color": "#64748B"}
@@ -801,6 +799,7 @@ def build_watchlist_scan_card(results, title_text="📋 自選股三引擎快篩
                     "layout": "vertical",
                     "flex": 3,
                     "alignItems": "flex-end",
+                    "action": {"type": "message", "label": f"查詢 {r['id']}", "text": r["id"]},
                     "contents": [
                         {"type": "text", "text": f"{live_dot}{r['close']:.2f}", "size": "sm", "weight": "bold", "color": "#0F172A"},
                         {"type": "text", "text": f"{pct_sign}{r['pct']:.2f}%", "size": "xs", "weight": "bold", "color": pct_color}
@@ -812,8 +811,24 @@ def build_watchlist_scan_card(results, title_text="📋 自選股三引擎快篩
                     "flex": 3,
                     "justifyContent": "center",
                     "alignItems": "flex-end",
+                    "action": {"type": "message", "label": f"查詢 {r['id']}", "text": r["id"]},
                     "contents": [
                         {"type": "text", "text": r["short_tag"], "size": "xs", "weight": "bold", "color": mode_badge_color.get(r["mode"], "#64748B")}
+                    ]
+                },
+                {
+                    "type": "box",
+                    "layout": "vertical",
+                    "flex": 1,
+                    "margin": "sm",
+                    "backgroundColor": "#0F766E",
+                    "cornerRadius": "4px",
+                    "paddingAll": "2px",
+                    "alignItems": "center",
+                    "justifyContent": "center",
+                    "action": {"type": "message", "label": f"新增 {r['id']}", "text": f"新增 {r['id']}"},
+                    "contents": [
+                        {"type": "text", "text": "＋", "size": "sm", "weight": "bold", "color": "#FFFFFF", "align": "center"}
                     ]
                 }
             ]
@@ -821,6 +836,24 @@ def build_watchlist_scan_card(results, title_text="📋 自選股三引擎快篩
 
     if not rows:
         rows.append({"type": "text", "text": "📭 自選股清單目前為空，請輸入「新增 2330」加入股票。", "size": "sm", "color": "#64748B", "wrap": True})
+
+    footer_contents = [
+        {"type": "text", "text": "💡 點擊左側看詳細 ｜ 點右側「＋」加入自選", "size": "xxs", "color": "#64748B", "align": "center", "wrap": True}
+    ]
+    if results:
+        watch_str = ",".join(r["id"] for r in results)
+        footer_contents.append({
+            "type": "button",
+            "style": "primary",
+            "color": "#2563EB",
+            "height": "sm",
+            "margin": "sm",
+            "action": {
+                "type": "uri",
+                "label": "📈 在看板中開啟此清單",
+                "uri": f"{app_url}/?watch={watch_str}"
+            }
+        })
 
     bubble = {
         "type": "bubble",
@@ -846,12 +879,11 @@ def build_watchlist_scan_card(results, title_text="📋 自選股三引擎快篩
             "type": "box",
             "layout": "vertical",
             "paddingAll": "10px",
-            "contents": [
-                {"type": "text", "text": "💡 指令：新增 2330 ｜ 刪除 2330 ｜ 清單 ｜ 重設自選", "size": "xxs", "color": "#64748B", "align": "center", "wrap": True}
-            ]
+            "contents": footer_contents
         }
     }
     return {"type": "flex", "altText": f"{title_text}（觸發 {len(triggered)} 檔）", "contents": bubble}
+
 def format_watchlist_summary(wl):
     if not wl:
         return "📭 你的自選股清單目前是空的。\n輸入「新增 2330 2303」可加入股票，或輸入「重設自選」恢復預設清單。"
