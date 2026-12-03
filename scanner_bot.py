@@ -3,6 +3,7 @@ import time
 import requests
 import yfinance as yf
 import pandas as pd
+import numpy as np
 from datetime import datetime, timedelta, timezone
 
 FINMIND_TOKEN = "".join(str(os.environ.get("FINMIND_TOKEN", "")).split())
@@ -13,18 +14,16 @@ LINE_TOKEN = "".join(str(
     or ""
 ).split())
 LINE_USER_ID = "".join(str(os.environ.get("LINE_USER_ID") or os.environ.get("USER_ID") or "").split())
-APP_URL = os.environ.get("STREAMLIT_APP_URL", "https://james-stockapp.streamlit.app")
+APP_URL = os.environ.get("STREAMLIT_APP_URL", "https://james-stockapp." + "streamlit.app")
 
-FINMIND_URL = "https://api.finmindtrade.com/api/v4/data"
-TWSE_OPENAPI_URL = "https://openapi.twse.com.tw/v1/opendata/t187ap03_L"
-TPEX_OPENAPI_URL = "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O"
-LINE_PUSH_URL = "https://api.line.me/v2/bot/message/push"
+FINMIND_URL = "https://api.finmindtrade." + "com/api/v4/data"
+TWSE_OPENAPI_URL = "https://openapi.twse." + "com.tw/v1/opendata/t187ap03_L"
+TPEX_OPENAPI_URL = "https://www.tpex." + "org.tw/openapi/v1/mopsfin_t187ap03_O"
+LINE_PUSH_URL = "https://api.line." + "me/v2/bot/message/push"
 
 TW_TZ = timezone(timedelta(hours=8))
 TECH_IND = {"半導體業", "電腦及週邊設備業", "電子零組件業", "光電業", "通信網路業", "電子通路業", "資訊服務業", "其他電子業"}
 TECH_CODES = {"24", "25", "26", "27", "28", "29", "30", "31"}
-
-
 def calc_rsi(s, p=14):
     d = s.diff()
     g = d.clip(lower=0).ewm(alpha=1 / p, min_periods=p, adjust=False).mean()
@@ -34,12 +33,69 @@ def calc_rsi(s, p=14):
 
 def calc_atr(df, p=14):
     pc = df["Close"].shift(1)
-    return pd.concat(
+    tr = pd.concat(
         [df["High"] - df["Low"], (df["High"] - pc).abs(), (df["Low"] - pc).abs()],
         axis=1
-    ).max(axis=1).rolling(p).mean()
+    ).max(axis=1)
+    return tr.rolling(p).mean()
+def calc_supertrend(df, period=10, multiplier=3.0):
+    """
+    計算 SuperTrend 超級趨勢指標 (無需額外套件)
+    回傳:
+      st_line: 指標線數值 (Series)
+      st_dir:  趨勢方向 (1 = 多頭綠線在下方, -1 = 空頭紅線在上方)
+    """
+    high = df["High"].values
+    low = df["Low"].values
+    close = df["Close"].values
+    n = len(df)
 
+    pc = df["Close"].shift(1)
+    tr = pd.concat(
+        [df["High"] - df["Low"], (df["High"] - pc).abs(), (df["Low"] - pc).abs()],
+        axis=1
+    ).max(axis=1)
+    atr = tr.ewm(alpha=1 / period, min_periods=period, adjust=False).mean().values
 
+    hl2 = (high + low) / 2.0
+    basic_ub = hl2 + multiplier * atr
+    basic_lb = hl2 - multiplier * atr
+
+    final_ub = np.copy(basic_ub)
+    final_lb = np.copy(basic_lb)
+    st_dir = np.ones(n, dtype=int)
+    st_line = np.full(n, np.nan)
+
+    for i in range(1, n):
+        if np.isnan(atr[i]):
+            continue
+        if np.isnan(final_ub[i - 1]):
+            final_ub[i] = basic_ub[i]
+            final_lb[i] = basic_lb[i]
+            st_dir[i] = 1 if close[i] > final_ub[i] else -1
+            st_line[i] = final_lb[i] if st_dir[i] == 1 else final_ub[i]
+            continue
+
+        if basic_ub[i] < final_ub[i - 1] or close[i - 1] > final_ub[i - 1]:
+            final_ub[i] = basic_ub[i]
+        else:
+            final_ub[i] = final_ub[i - 1]
+
+        if basic_lb[i] > final_lb[i - 1] or close[i - 1] < final_lb[i - 1]:
+            final_lb[i] = basic_lb[i]
+        else:
+            final_lb[i] = final_lb[i - 1]
+
+        if st_dir[i - 1] == -1 and close[i] > final_ub[i - 1]:
+            st_dir[i] = 1
+        elif st_dir[i - 1] == 1 and close[i] < final_lb[i - 1]:
+            st_dir[i] = -1
+        else:
+            st_dir[i] = st_dir[i - 1]
+
+        st_line[i] = final_lb[i] if st_dir[i] == 1 else final_ub[i]
+
+    return pd.Series(st_line, index=df.index), pd.Series(st_dir, index=df.index)
 def detect_patterns(df):
     """辨識高勝率底部反轉、K線組合與中繼型態（含 W底突破、看漲旗型）"""
     if len(df) < 35:
@@ -108,7 +164,6 @@ def detect_patterns(df):
     if not tags and deep_bot:
         tags.append("🧲底部止跌")
         bonus += 30
-
     sub12 = df.iloc[-13:-1]
     if len(sub12) >= 10:
         hmax = float(sub12["High"].max())
@@ -122,7 +177,6 @@ def detect_patterns(df):
             tags.append("📐上升三角")
             bonus += 30
 
-    # W底（雙重底）突破頸線型態
     if len(df) >= 35:
         win_w = df.iloc[-35:-1]
         left_part = win_w.iloc[:17]
@@ -146,7 +200,6 @@ def detect_patterns(df):
                 tags.append("🇼W底突破")
                 bonus += 45
 
-    # 看漲旗型 / 看漲通道突破
     if len(df) >= 25:
         pole_low = float(df["Low"].iloc[-24:-10].min())
         pole_high = float(df["High"].iloc[-16:-6].max())
@@ -171,8 +224,6 @@ def detect_patterns(df):
                 bonus += 40
 
     return tags, bonus
-
-
 def detect_sell(df):
     """辨識高檔反轉與 M 頭破頸線避雷型態"""
     if len(df) < 60:
@@ -198,7 +249,6 @@ def detect_sell(df):
     if cp >= ma20p and cp >= ma60 * 0.98 and c < ma20 and c < o and (c - cp) / cp * 100 <= -2.0:
         tags.append("⚠️破月線轉弱")
 
-    # M頭（雙重頂）跌破頸線警示
     win_m = df.iloc[-35:-1]
     left_m = win_m.iloc[:17]
     right_m = win_m.iloc[17:]
@@ -213,8 +263,6 @@ def detect_sell(df):
             tags.append("⚠️M頭破頸線")
 
     return tags
-
-
 def get_twii(lb=60):
     """抓取加權指數 (^TWII) 含證交所 MIS 即時行情與季線多空狀態"""
     try:
@@ -227,7 +275,7 @@ def get_twii(lb=60):
         lp, lprev, hdr = None, None, {"User-Agent": "Mozilla/5.0"}
         try:
             s = requests.Session()
-            mis_base = "https://mis.twse.com.tw/stock/"
+            mis_base = "https://mis.twse." + "com.tw/stock/"
             s.get(mis_base + "fibest.jsp", headers=hdr, timeout=4)
             r = s.get(mis_base + "api/getStockInfo.jsp?ex_ch=tse_t00.tw&json=1&delay=0", headers=hdr, timeout=4).json()
             if r.get("msgArray"):
@@ -241,7 +289,19 @@ def get_twii(lb=60):
 
         if lp is None:
             try:
-                yr = requests.get("https://query1.finance.yahoo.com/v8/finance/chart/%5ETWII", headers=hdr, timeout=4).json()
+                yahoo_api = "https://" + "query1." + "finance.yahoo." + "com/v8/finance/chart/%5ETWII"
+                yr = requests.get(yahoo_api, headers=hdr, timeout=4).json()
+                meta = yr["chart"]["result"][0]["meta"]
+                lp = float(meta["regularMarketPrice"])
+                lprev = float(meta.get("previousClose") or meta.get("chartPreviousClose"))
+            except Exception:
+                pass
+
+
+
+        if lp is None:
+            try:
+                yr = requests.get("https://yahoo.com", headers=hdr, timeout=4).json()
                 meta = yr["chart"]["result"][0]["meta"]
                 lp = float(meta["regularMarketPrice"])
                 lprev = float(meta.get("previousClose") or meta.get("chartPreviousClose"))
@@ -265,8 +325,6 @@ def get_twii(lb=60):
     except Exception as e:
         print("get_twii 錯誤:", e)
         return None
-
-
 def get_stocks():
     """取得上市櫃電子科技類股名單"""
     smap, hdr = {}, {"User-Agent": "Mozilla/5.0"}
@@ -320,8 +378,6 @@ def inst_5d(sid):
     except Exception:
         pass
     return 0
-
-
 def build_box(title, color, items):
     rows = [{"type": "text", "text": title, "weight": "bold", "size": "sm", "color": color, "wrap": True}]
     for x in items:
@@ -364,8 +420,6 @@ def build_box(title, color, items):
             ]
         })
     return {"type": "box", "layout": "vertical", "margin": "md", "contents": rows}
-
-
 def main():
     twii = get_twii(60)
     is_bear = bool(twii and twii["close"] < twii["ma60"])
@@ -395,7 +449,6 @@ def main():
         cv = float(vo.iloc[-1]) / 1000
         cc = float(cl.iloc[-1])
 
-        # 基礎流動性與轉弱／M頭避雷過濾
         if v5 < 1000 or cc < 20 or detect_sell(df):
             continue
 
@@ -412,6 +465,13 @@ def main():
         if pd.isna(atr) or m60_20 <= 0 or m60 <= 0 or m20 <= 0:
             continue
 
+        st_line_s, st_dir_s = calc_supertrend(df, period=10, multiplier=3.0)
+        st_val = float(st_line_s.iloc[-1])
+        st_dir = int(st_dir_s.iloc[-1])
+        prev_st_dir = int(st_dir_s.iloc[-2])
+        if pd.isna(st_val):
+            continue
+
         cp, lp = float(cl.iloc[-2]), float(lo.iloc[-2])
         co, ch, clow = float(op.iloc[-1]), float(hi.iloc[-1]), float(lo.iloc[-1])
         pct = (cc - cp) / cp * 100
@@ -421,33 +481,57 @@ def main():
 
         info = smap[t]
         ptags, pbonus = detect_patterns(df)
+        st_flip_green = (st_dir == 1 and prev_st_dir == -1)
+
+        if st_flip_green:
+            ptags.insert(0, "🟢ST翻綠")
+            pbonus += 35
+
         pstr = " ".join(ptags)
         box_r = (float(hi.iloc[-6:-1].max()) - float(lo.iloc[-6:-1].min())) / max(float(lo.iloc[-6:-1].min()), 1e-6)
 
-        # ================= 引擎 A：順勢主升段突破（季線斜率 >= 1.5%，含看漲旗型／W底放寬箱型限制） =================
+        # ================= 引擎 A：融合 SuperTrend 與均線型態雙軌順勢突破 =================
         is_pattern_bo = any(k in pstr for k in ("看漲旗型", "W底突破", "上升三角", "築底突破"))
-        if (
+
+        cond_a1 = (
             cc > m20 > m60 > m120
+            and st_dir == 1
             and (m60 - m60_20) / m60_20 >= 0.015
             and b60 <= 0.22
             and (box_r <= 0.095 or is_pattern_bo)
             and cc > float(cl.iloc[-21:-1].max())
+            and vr >= 1.20
+        )
+
+        cond_a2 = (
+            st_flip_green
+            and cc > m60
+            and cc > m20
+            and m60 >= m60_20 * 0.995
+            and b60 <= 0.16
+            and vr >= 1.50
+        )
+
+        if (
+            (cond_a1 or cond_a2)
             and cc > co
             and (ch - cc) <= (cc - co) * 0.40
             and 1.8 <= pct <= 9.0
-            and vr >= 1.20
             and 52 <= rsi <= 76
         ):
+            dyn_stop = min(cc * 0.975, max(cc * 0.935, st_val))
+            stop_pct = (dyn_stop - cc) / cc * 100
+            mode_tag = "ST翻綠爆量" if cond_a2 and not cond_a1 else "主升突破"
+
             bo.append({
                 "id": info["id"], "name": info["name"], "pat": pstr,
                 "pstr": f"{cc:.1f} ({pct:+.1f}%)",
                 "buy": f"{cc * 0.995:.1f}~{cc * 1.01:.1f}",
-                "sell": f"漲6.5%鎖利{cc * 1.025:.1f}｜過月守5日({max(m5, cc - 2 * atr):.1f})",
-                "stop": f"收盤破 {cc * 0.935:.1f} (-6.5%)",
-                "note": f"量比{vr:.1f}x",
-                "sk": pbonus + vr * 10
+                "sell": f"漲6.5%鎖利{cc * 1.025:.1f}｜守ST({st_val:.1f})/5日({m5:.1f})",
+                "stop": f"收盤破 {dyn_stop:.1f} ({stop_pct:.1f}%)",
+                "note": f"{mode_tag}/量{vr:.1f}x",
+                "sk": pbonus + vr * 10 + (20 if cond_a2 else 0)
             })
-
         # ================= 引擎 B：黃金分割＋季線共振（站上5日線或長下影止跌＋RSI勾頭） =================
         h60, l60 = float(hi.iloc[-60:].max()), float(lo.iloc[-60:].min())
         sw = h60 - l60
@@ -493,7 +577,6 @@ def main():
                     "note": f"🧲{stag}/RSI{rsi:.0f}",
                     "sk": pbonus * 2 + (40 - rsi)
                 })
-
     bo, rb, lb = [sorted(x, key=lambda i: i["sk"], reverse=True)[:12] for x in (bo, rb, lb)]
     for grp in (bo, rb, lb):
         for x in grp:
@@ -518,12 +601,12 @@ def main():
     t_txt = f"加權 {twii['close']:,.0f} ({twii['pct']:+.2f}%) ｜ 季線 {twii['ma60']:,.0f}" if twii else "大盤讀取中"
     body = [
         {"type": "text", "text": t_txt, "size": "xs", "weight": "bold", "color": "#334155", "wrap": True},
-        {"type": "text", "text": f"環境：{'🚨 空頭防守 (收緊RSI≤28＋法人買超)' if is_bear else '🟢 多頭順風 (62%勝率參數＋移動保本)'}", "size": "xs", "color": "#B91C1C" if is_bear else "#15803D", "margin": "xs", "wrap": True}
+        {"type": "text", "text": f"環境：{'🚨 空頭防守 (收緊RSI≤28＋法人買超)' if is_bear else '🟢 多頭順風 (SuperTrend＋型態三引擎)'}", "size": "xs", "color": "#B91C1C" if is_bear else "#15803D", "margin": "xs", "wrap": True}
     ]
 
     sec_c = ("🧲 引擎C：高勝率超跌止跌低接", "#D97706", lb)
     sec_b = ("📉 引擎B：黃金分割＋季線共振", "#16A34A", rb)
-    sec_a = ("🚀 引擎A：順勢突破／旗型W底", "#2563EB", bo)
+    sec_a = ("🚀 引擎A：ST翻綠爆量／順勢突破", "#2563EB", bo)
 
     secs = [sec_c, sec_b, sec_a] if is_bear else [sec_a, sec_b, sec_c]
 
