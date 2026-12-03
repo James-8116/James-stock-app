@@ -1,5 +1,7 @@
 import os
 import time
+import json
+import base64
 import requests
 import yfinance as yf
 import pandas as pd
@@ -14,16 +16,48 @@ LINE_TOKEN = "".join(str(
     or ""
 ).split())
 LINE_USER_ID = "".join(str(os.environ.get("LINE_USER_ID") or os.environ.get("USER_ID") or "").split())
+GH_TOKEN = "".join(str(os.environ.get("GITHUB_TOKEN", "")).split())
+GH_REPO = "".join(str(os.environ.get("GITHUB_REPO", "")).split())
 APP_URL = os.environ.get("STREAMLIT_APP_URL", "https://james-stockapp." + "streamlit.app")
 
 FINMIND_URL = "https://api.finmindtrade." + "com/api/v4/data"
 TWSE_OPENAPI_URL = "https://openapi.twse." + "com.tw/v1/opendata/t187ap03_L"
 TPEX_OPENAPI_URL = "https://www.tpex." + "org.tw/openapi/v1/mopsfin_t187ap03_O"
 LINE_PUSH_URL = "https://api.line." + "me/v2/bot/message/push"
+GH_API_BASE = "https://" + "api.github." + "com/repos/"
 
 TW_TZ = timezone(timedelta(hours=8))
 TECH_IND = {"半導體業", "電腦及週邊設備業", "電子零組件業", "光電業", "通信網路業", "電子通路業", "資訊服務業", "其他電子業"}
 TECH_CODES = {"24", "25", "26", "27", "28", "29", "30", "31"}
+def backup_daily_picks_gh(bo, rb, lb):
+    """將每日盤後三引擎選出的精選股自動備份至 GitHub daily_picks.json"""
+    if not GH_TOKEN or not GH_REPO:
+        return
+    url = f"{GH_API_BASE}{GH_REPO}/contents/daily_picks.json"
+    headers = {"Authorization": f"token {GH_TOKEN}", "Accept": "application/vnd.github.v3+json"}
+    try:
+        sha = None
+        r_get = requests.get(url, headers=headers, timeout=6)
+        if r_get.status_code == 200:
+            sha = r_get.json().get("sha")
+
+        record = {
+            "updated_at": datetime.now(TW_TZ).strftime("%Y-%m-%d %H:%M:%S"),
+            "engine_A_breakout": [{"id": x["id"], "name": x["name"], "price": x["pstr"], "note": x["note"]} for x in bo],
+            "engine_B_rebound": [{"id": x["id"], "name": x["name"], "price": x["pstr"], "note": x["note"]} for x in rb],
+            "engine_C_oversold": [{"id": x["id"], "name": x["name"], "price": x["pstr"], "note": x["note"]} for x in lb],
+            "all_ids": list(dict.fromkeys([x["id"] for x in (bo + rb + lb)]))
+        }
+
+        b64_str = base64.b64encode(json.dumps(record, ensure_ascii=False, indent=2).encode("utf-8")).decode("utf-8")
+        payload = {"message": f"Backup daily picks ({record['updated_at']})", "content": b64_str}
+        if sha:
+            payload["sha"] = sha
+
+        r_put = requests.put(url, headers=headers, json=payload, timeout=10)
+        print("GitHub 盤後選股備份狀態:", r_put.status_code)
+    except Exception as e:
+        print("GitHub 備份略過:", e)
 def calc_rsi(s, p=14):
     d = s.diff()
     g = d.clip(lower=0).ewm(alpha=1 / p, min_periods=p, adjust=False).mean()
@@ -38,13 +72,9 @@ def calc_atr(df, p=14):
         axis=1
     ).max(axis=1)
     return tr.rolling(p).mean()
+
+
 def calc_supertrend(df, period=10, multiplier=3.0):
-    """
-    計算 SuperTrend 超級趨勢指標 (無需額外套件)
-    回傳:
-      st_line: 指標線數值 (Series)
-      st_dir:  趨勢方向 (1 = 多頭綠線在下方, -1 = 空頭紅線在上方)
-    """
     high = df["High"].values
     low = df["Low"].values
     close = df["Close"].values
@@ -70,21 +100,13 @@ def calc_supertrend(df, period=10, multiplier=3.0):
         if np.isnan(atr[i]):
             continue
         if np.isnan(final_ub[i - 1]):
-            final_ub[i] = basic_ub[i]
-            final_lb[i] = basic_lb[i]
+            final_ub[i], final_lb[i] = basic_ub[i], basic_lb[i]
             st_dir[i] = 1 if close[i] > final_ub[i] else -1
             st_line[i] = final_lb[i] if st_dir[i] == 1 else final_ub[i]
             continue
 
-        if basic_ub[i] < final_ub[i - 1] or close[i - 1] > final_ub[i - 1]:
-            final_ub[i] = basic_ub[i]
-        else:
-            final_ub[i] = final_ub[i - 1]
-
-        if basic_lb[i] > final_lb[i - 1] or close[i - 1] < final_lb[i - 1]:
-            final_lb[i] = basic_lb[i]
-        else:
-            final_lb[i] = final_lb[i - 1]
+        final_ub[i] = basic_ub[i] if (basic_ub[i] < final_ub[i - 1] or close[i - 1] > final_ub[i - 1]) else final_ub[i - 1]
+        final_lb[i] = basic_lb[i] if (basic_lb[i] > final_lb[i - 1] or close[i - 1] < final_lb[i - 1]) else final_lb[i - 1]
 
         if st_dir[i - 1] == -1 and close[i] > final_ub[i - 1]:
             st_dir[i] = 1
@@ -297,17 +319,6 @@ def get_twii(lb=60):
             except Exception:
                 pass
 
-
-
-        if lp is None:
-            try:
-                yr = requests.get("https://yahoo.com", headers=hdr, timeout=4).json()
-                meta = yr["chart"]["result"][0]["meta"]
-                lp = float(meta["regularMarketPrice"])
-                lprev = float(meta.get("previousClose") or meta.get("chartPreviousClose"))
-            except Exception:
-                pass
-
         cs = df["Close"].copy()
         if lp:
             cc = lp
@@ -490,7 +501,6 @@ def main():
         pstr = " ".join(ptags)
         box_r = (float(hi.iloc[-6:-1].max()) - float(lo.iloc[-6:-1].min())) / max(float(lo.iloc[-6:-1].min()), 1e-6)
 
-        # ================= 引擎 A：融合 SuperTrend 與均線型態雙軌順勢突破 =================
         is_pattern_bo = any(k in pstr for k in ("看漲旗型", "W底突破", "上升三角", "築底突破"))
 
         cond_a1 = (
@@ -532,7 +542,7 @@ def main():
                 "note": f"{mode_tag}/量{vr:.1f}x",
                 "sk": pbonus + vr * 10 + (20 if cond_a2 else 0)
             })
-        # ================= 引擎 B：黃金分割＋季線共振（站上5日線或長下影止跌＋RSI勾頭） =================
+        # ================= 引擎 B：黃金分割＋季線共振 =================
         h60, l60 = float(hi.iloc[-60:].max()), float(lo.iloc[-60:].min())
         sw = h60 - l60
         if sw > 0 and m60 > m60_20:
@@ -553,7 +563,7 @@ def main():
                     "sk": pbonus + (100 if conf else 0) + (50 - rsi)
                 })
 
-        # ================= 引擎 C：高勝率左側超跌低接（站上5日線＋RSI勾頭＋年線趨勢保護＋收盤停損） =================
+        # ================= 引擎 C：高勝率左側超跌低接 =================
         if sw > 0:
             f7 = h60 - sw * 0.786
             n120 = abs(cc - m120) / m120 <= 0.035 or abs(clow - m120) / m120 <= 0.035
@@ -592,6 +602,9 @@ def main():
     bo = sorted(bo, key=lambda i: i["sk"], reverse=True)[:5]
     rb = sorted(rb, key=lambda i: i["sk"], reverse=True)[:5]
     lb = sorted(lb, key=lambda i: i["sk"], reverse=True)[:5]
+
+    if bo or rb or lb:
+        backup_daily_picks_gh(bo, rb, lb)
 
     if not LINE_TOKEN or not LINE_USER_ID or not (bo or rb or lb):
         print("無符合條件之標的或未設定 LINE 環境變數")
