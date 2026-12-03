@@ -1,4 +1,4 @@
-import os, time, requests
+import os, time, json, base64, requests
 import streamlit as st
 import yfinance as yf
 import pandas as pd
@@ -17,12 +17,19 @@ div[data-testid="stMetric"]{background:#FFF;border:1px solid #E2E8F0;padding:12p
 
 try:
     _sec = st.secrets.get("FINMIND_TOKEN", "")
+    _gh_tok = st.secrets.get("GITHUB_TOKEN", "")
+    _gh_repo = st.secrets.get("GITHUB_REPO", "")
 except Exception:
-    _sec = ""
+    _sec, _gh_tok, _gh_repo = "", "", ""
+
 FINMIND_TOKEN = "".join(str(_sec or os.environ.get("FINMIND_TOKEN", "")).split())
+GH_TOKEN = "".join(str(_gh_tok or os.environ.get("GITHUB_TOKEN", "")).split())
+GH_REPO = "".join(str(_gh_repo or os.environ.get("GITHUB_REPO", "")).split())
+
 FINMIND_URL = "https://api.finmindtrade." + "com/api/v4/data"
 TWSE_OPENAPI_URL = "https://openapi.twse." + "com.tw/v1/opendata/t187ap03_L"
 TPEX_OPENAPI_URL = "https://www.tpex." + "org.tw/openapi/v1/mopsfin_t187ap03_O"
+GH_API_BASE = "https://" + "api.github." + "com/repos/"
 
 TECH_IND = {"半導體業", "電腦及週邊設備業", "電子零組件業", "光電業", "通信網路業", "電子通路業", "資訊服務業", "其他電子業"}
 TECH_CODES = {"24", "25", "26", "27", "28", "29", "30", "31"}
@@ -32,15 +39,56 @@ BT_UNIVERSE = [
     "2376.TW", "2395.TW", "4938.TW", "2408.TW", "3533.TW", "2383.TW", "6239.TW", "2449.TW", "3044.TW", "2368.TW",
     "2356.TW", "2324.TW", "8046.TW", "3189.TW", "2353.TW", "2377.TW", "5483.TWO", "6488.TWO", "3105.TWO", "8299.TWO"
 ]
+def load_watchlist_gh():
+    if not GH_TOKEN or not GH_REPO:
+        return ["2330", "2303"]
+    url = f"{GH_API_BASE}{GH_REPO}/contents/watchlist.json"
+    headers = {"Authorization": f"token {GH_TOKEN}", "Accept": "application/vnd.github.v3+json"}
+    try:
+        r = requests.get(url, headers=headers, timeout=6)
+        if r.status_code == 200:
+            data = r.json()
+            st.session_state["wl_sha"] = data["sha"]
+            content = base64.b64decode(data["content"]).decode("utf-8")
+            codes = json.loads(content)
+            if isinstance(codes, list) and codes:
+                return [str(c) for c in codes]
+    except Exception:
+        pass
+    return ["2330", "2303"]
+
+
+def save_watchlist_gh(codes):
+    if not GH_TOKEN or not GH_REPO:
+        return
+    url = f"{GH_API_BASE}{GH_REPO}/contents/watchlist.json"
+    headers = {"Authorization": f"token {GH_TOKEN}", "Accept": "application/vnd.github.v3+json"}
+    try:
+        sha = st.session_state.get("wl_sha")
+        if not sha:
+            r_get = requests.get(url, headers=headers, timeout=5)
+            if r_get.status_code == 200:
+                sha = r_get.json().get("sha")
+        b64_str = base64.b64encode(json.dumps(codes, ensure_ascii=False).encode("utf-8")).decode("utf-8")
+        payload = {"message": "Update watchlist.json", "content": b64_str}
+        if sha:
+            payload["sha"] = sha
+        r_put = requests.put(url, headers=headers, json=payload, timeout=8)
+        if r_put.status_code in (200, 201):
+            st.session_state["wl_sha"] = r_put.json()["content"]["sha"]
+    except Exception as e:
+        st.warning(f"雲端同步略過：{e}")
 def calc_rsi(s, p=14):
     d = s.diff()
     g = d.clip(lower=0).ewm(alpha=1/p, min_periods=p, adjust=False).mean()
     l = (-d.clip(upper=0)).ewm(alpha=1/p, min_periods=p, adjust=False).mean()
     return 100 - (100 / (1 + g / l))
 
+
 def calc_atr(df, p=14):
     pc = df["Close"].shift(1)
     return pd.concat([df["High"] - df["Low"], (df["High"] - pc).abs(), (df["Low"] - pc).abs()], axis=1).max(axis=1).rolling(p).mean()
+
 
 def calc_supertrend(df, period=10, multiplier=3.0):
     high = df["High"].values
@@ -179,6 +227,7 @@ def detect_patterns(df, strict=False):
 
     return tags, bonus
 
+
 def detect_sell(df):
     if len(df) < 60:
         return []
@@ -224,7 +273,6 @@ def render_chart(df, title):
         if len(df) >= p:
             fig.add_trace(go.Scatter(x=ds, y=df["Close"].rolling(p).mean().iloc[-lb:], mode="lines", name=nm, line=dict(color=col, width=1.5, dash=dash)))
 
-    # 疊加 SuperTrend (10, 3) 雙色軌道線（青綠多頭支撐 / 紫紅空頭壓力）
     st_line_full, st_dir_full = calc_supertrend(df, period=10, multiplier=3.0)
     st_line_sub = st_line_full.iloc[-lb:].values
     st_dir_sub = st_dir_full.iloc[-lb:].values
@@ -309,6 +357,7 @@ def get_twii(lb=60):
     except Exception:
         return None
 
+
 def get_stocks(token, tech=True):
     ck = f"sl_{tech}"
     if ck in st.session_state:
@@ -339,6 +388,7 @@ def get_stocks(token, tech=True):
         st.session_state[ck] = smap
     return smap
 
+
 @st.cache_data(ttl=3600)
 def dl_market(tickers):
     dfs, bs = {}, 200
@@ -359,6 +409,7 @@ def dl_market(tickers):
     bar.empty()
     return dfs
 
+
 @st.cache_data(ttl=300)
 def dl_single(code):
     df = yf.download(f"{code}.TW", period="14mo", progress=False, auto_adjust=True)
@@ -367,6 +418,7 @@ def dl_single(code):
     if isinstance(df.columns, pd.MultiIndex):
         df.columns = df.columns.get_level_values(0)
     return df
+
 
 def inst_5d(sid, token):
     if not token:
@@ -393,6 +445,8 @@ with st.sidebar:
     top_n = st.slider("每組顯示檔數 (TOP N)", 3, 10, 5)
     if not FINMIND_TOKEN:
         FINMIND_TOKEN = st.text_input("FinMind Token (選填)", type="password")
+    if GH_TOKEN and GH_REPO:
+        st.success("☁️ 自選股雲端同步已連線")
 
 st.title("📊 台股 AI 全天候三引擎波段監控看板")
 if twii:
@@ -520,7 +574,10 @@ with t1:
 
         if "wcodes" not in st.session_state:
             q_init = st.query_params.get("watch", "")
-            st.session_state["wcodes"] = [x.strip() for x in (q_init.split(",") if q_init else ["2330", "2303"]) if x.strip().isdigit()]
+            if q_init:
+                st.session_state["wcodes"] = [x.strip() for x in q_init.split(",") if x.strip().isdigit()]
+            else:
+                st.session_state["wcodes"] = load_watchlist_gh()
 
         sections = [(f"🧲 引擎 C：高勝率超跌止跌低接 TOP {top_n}", "觸及半年線/年線/Fib 0.786 支撐，且站上 5 日線＋RSI 勾頭確認", lb, "ec-amber"), (f"📉 引擎 B：黃金分割＋季線共振 TOP {top_n}", "季線上揚回測 Fib 0.5/0.618 且 RSI 勾頭向上", rb, "ec-green"), (f"🚀 引擎 A：ST翻綠爆量／順勢突破 TOP {top_n}", "均線多頭排列突破，或 SuperTrend(10,3) 剛翻綠＋爆量站上季線起漲點", bo, "ec-blue")]
         if not is_bear:
@@ -536,20 +593,21 @@ with t1:
                     use_container_width=True,
                     hide_index=True,
                     disabled=["代號", "名稱", "即時型態", "5日法人", "技術位階", "現價", "建議買點", "抱波段賣點", "雙重防守"],
-                    column_config={"＋自選": st.column_config.CheckboxColumn("＋加入自選", help="勾選即加入自選股清單", default=False)}
+                    column_config={"＋自選": st.column_config.CheckboxColumn("＋加入自選", help="勾選即永久同步至雲端自選股", default=False)}
                 )
                 changed = False
                 for _, r_row in edited_df.iterrows():
                     sid = str(r_row["代號"])
                     if r_row["＋自選"] and sid not in st.session_state["wcodes"]:
                         st.session_state["wcodes"].append(sid)
-                        st.toast(f"✅ 已將 {sid} 加入自選股清單！")
+                        st.toast(f"✅ 已將 {sid} 永久加入自選股！")
                         changed = True
                     elif not r_row["＋自選"] and sid in st.session_state["wcodes"]:
                         st.session_state["wcodes"].remove(sid)
-                        st.toast(f"➖ 已將 {sid} 移出自選股清單")
+                        st.toast(f"➖ 已將 {sid} 移出自選股")
                         changed = True
                 if changed:
+                    save_watchlist_gh(st.session_state["wcodes"])
                     if st.session_state["wcodes"]:
                         st.query_params["watch"] = ",".join(st.session_state["wcodes"])
                     elif "watch" in st.query_params:
@@ -620,7 +678,6 @@ with t2:
                         long_ok = (v240 >= v240p * 0.995) if use_right_turn else True
                         if (abs(cc - v240)/v240 <= 0.035 or abs(cc - v120)/v120 <= 0.035 or abs(cc - f7)/f7 <= 0.03) and (rv <= (min(bt_rsi, 28) if not bull else bt_rsi) or b20 <= -bt_bias) and turn_ok and long_ok:
                             eng = "🧲引擎C低接"
-
                     if eng:
                         ep, xp, xr, hd, cm20 = cc, None, "時間到期", 1, False
                         stop_lvl = ep * (1 - bt_sl / 100)
@@ -696,7 +753,10 @@ with t3:
 
     if "wcodes" not in st.session_state:
         q = st.query_params.get("watch", "")
-        st.session_state["wcodes"] = [parse_code(x) for x in (q.split(",") if q else ["2330", "2303"]) if parse_code(x)]
+        if q:
+            st.session_state["wcodes"] = [parse_code(x) for x in q.split(",") if parse_code(x)]
+        else:
+            st.session_state["wcodes"] = load_watchlist_gh()
 
     rows, wcharts, vcodes = [], {}, []
     for c in st.session_state["wcodes"]:
@@ -730,6 +790,7 @@ with t3:
     ncodes = list(dict.fromkeys([c for c in ncodes if len(dl_single(c)) >= 60]))
     if ncodes != vcodes:
         st.session_state["wcodes"] = ncodes
+        save_watchlist_gh(ncodes)
         if ncodes:
             st.query_params["watch"] = ",".join(ncodes)
         elif "watch" in st.query_params:
