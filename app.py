@@ -78,6 +78,22 @@ def save_watchlist_gh(codes):
             st.session_state["wl_sha"] = r_put.json()["content"]["sha"]
     except Exception as e:
         st.warning(f"雲端同步略過：{e}")
+
+def load_daily_picks_gh():
+    """從 GitHub daily_picks.json 讀取最新盤後精選標的"""
+    if not GH_TOKEN or not GH_REPO:
+        return None
+    url = f"{GH_API_BASE}{GH_REPO}/contents/daily_picks.json"
+    headers = {"Authorization": f"token {GH_TOKEN}", "Accept": "application/vnd.github.v3+json"}
+    try:
+        r = requests.get(url, headers=headers, timeout=6)
+        if r.status_code == 200:
+            content = base64.b64decode(r.json()["content"]).decode("utf-8")
+            return json.loads(content)
+    except Exception:
+        pass
+    return None
+
 def calc_rsi(s, p=14):
     d = s.diff()
     g = d.clip(lower=0).ewm(alpha=1/p, min_periods=p, adjust=False).mean()
@@ -741,6 +757,19 @@ with t2:
             st.warning("無符合條件之歷史訊號。")
 with t3:
     st.subheader("🔔 自選股階梯支撐與 SuperTrend 監控")
+          dp = load_daily_picks_gh()
+          if dp and dp.get("all_ids"):
+              col_dp1, col_dp2 = st.columns([3, 1])
+              col_dp1.info(f"📅 最新盤後精選備份時間：**{dp.get('updated_at', '')}**（共 {len(dp['all_ids'])} 檔：{', '.join(dp['all_ids'])}）")
+              if col_dp2.button("📥 一鍵匯入盤後精選", use_container_width=True):
+                  cur_list = st.session_state.get("wcodes", load_watchlist_gh())
+                  merged = list(dict.fromkeys(cur_list + [str(x) for x in dp["all_ids"]]))
+                  st.session_state["wcodes"] = merged
+                  save_watchlist_gh(merged)
+                  st.query_params["watch"] = ",".join(merged)
+                  st.toast(f"✅ 已將盤後精選合併至雲端自選股（共 {len(merged)} 檔）！")
+                  st.rerun()
+
     fmap = get_stocks(FINMIND_TOKEN, False)
     c2n = {v["id"]: v["name"] for v in fmap.values()}
     n2c = {v["name"]: v["id"] for v in fmap.values()}
