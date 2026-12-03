@@ -287,7 +287,7 @@ def render_chart(df, title):
 
     for p, nm, col, dash in [(20, "月線", "#F59E0B", "solid"), (60, "季線", "#3B82F6", "solid"), (120, "半年線", "#8B5CF6", "dot"), (240, "年線", "#475569", "dashdot")]:
         if len(df) >= p:
-            fig.add_trace(go.Scatter(x=ds, y=df["Close"].rolling(p).mean().iloc[-lb:], mode="lines", name=nm, line=dict(color=col, width=1.5, dash=dash)))
+            fig.add_trace(go.Scatter(x=ds, y=df["Close"].rolling(p).mean().iloc[-lb:], mode="lines", name=nm, visible="legendonly", line=dict(color=col, width=1.5, dash=dash)))
 
     st_line_full, st_dir_full = calc_supertrend(df, period=10, multiplier=3.0)
     st_line_sub = st_line_full.iloc[-lb:].values
