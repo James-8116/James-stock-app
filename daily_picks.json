@@ -1,13 +1,13 @@
 {
-  "updated_at": "2026-12-03 11:04:51",
+  "updated_at": "2026-12-03 20:12:48",
   "engine_A_breakout": [],
   "engine_B_rebound": [],
   "engine_C_oversold": [
     {
       "id": "4977",
       "name": "眾達-KY",
-      "price": "143.0 (+4.4%)",
-      "note": "🧲Fib786/RSI43"
+      "price": "144.0 (+5.1%)",
+      "note": "🧲Fib786/RSI44"
     }
   ],
   "all_ids": [
