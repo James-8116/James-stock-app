@@ -49,16 +49,39 @@ BE_PCT, STOP_PCT, DIS_PCT = f"{R['be_trigger'] * 100:.1f}", f"{R['close_stop'] *
 DEFAULT_WATCHLIST = ["2330", "2317", "2454", "2303", "2382", "3231", "2603", "2881", "2882", "3017"]
 BASE_WATCHLIST = [s.strip() for s in re.split(r"[,，\s]+", os.environ.get("WATCHLIST", "").strip()) if re.fullmatch(r"\d{4}", s.strip())] or DEFAULT_WATCHLIST
 
+import base64
+
+GH_TOKEN = "".join((os.environ.get("GITHUB_TOKEN") or "").split())
+GH_REPO = "".join((os.environ.get("GITHUB_REPO") or "").split())
+GH_API_BASE = "https://api.github." + "com/repos/"
 WATCHLIST_FILE = "user_watchlists.json"
 USER_WATCHLISTS = {}
+_WL_SHA = None
 
 
 def now_tw():
     return datetime.now(timezone.utc) + timedelta(hours=8)
 
 
+def _gh_wl(method="get", **kw):
+    hdr = {"Authorization": f"token {GH_TOKEN}", "Accept": "application/vnd.github.v3+json"}
+    return getattr(requests, method)(f"{GH_API_BASE}{GH_REPO}/contents/watchlist.json", headers=hdr, **kw)
+
+
 def load_watchlists():
-    global USER_WATCHLISTS
+    global USER_WATCHLISTS, _WL_SHA
+    if GH_TOKEN and GH_REPO:
+        try:
+            r = _gh_wl("get", timeout=6)
+            if r.status_code == 200:
+                data = r.json()
+                _WL_SHA = data["sha"]
+                codes = json.loads(base64.b64decode(data["content"]).decode("utf-8"))
+                if isinstance(codes, list):
+                    USER_WATCHLISTS["shared"] = [str(c) for c in codes]
+                    return
+        except Exception as e:
+            print("讀取 GitHub 自選股失敗:", e)
     if os.path.exists(WATCHLIST_FILE):
         try:
             with open(WATCHLIST_FILE, "r", encoding="utf-8") as f:
@@ -68,21 +91,41 @@ def load_watchlists():
 
 
 def save_watchlists():
+    global _WL_SHA
+    shared_codes = USER_WATCHLISTS.get("shared", list(BASE_WATCHLIST))
+    if GH_TOKEN and GH_REPO:
+        try:
+            if not _WL_SHA:
+                r_get = _gh_wl("get", timeout=5)
+                if r_get.status_code == 200:
+                    _WL_SHA = r_get.json().get("sha")
+            payload = {
+                "message": "Sync watchlist from LINE",
+                "content": base64.b64encode(json.dumps(shared_codes, ensure_ascii=False).encode("utf-8")).decode("utf-8"),
+            }
+            if _WL_SHA:
+                payload["sha"] = _WL_SHA
+            r_put = _gh_wl("put", json=payload, timeout=8)
+            if r_put.status_code in (200, 201):
+                _WL_SHA = r_put.json()["content"]["sha"]
+        except Exception as e:
+            print("同步 GitHub 自選股失敗:", e)
     try:
         with open(WATCHLIST_FILE, "w", encoding="utf-8") as f:
             json.dump(USER_WATCHLISTS, f, ensure_ascii=False, indent=2)
     except Exception as e:
-        print("儲存自選股失敗:", e)
+        print("儲存本機自選股失敗:", e)
 
 
 def get_user_watchlist(user_id):
-    key = user_id or "default"
-    if key not in USER_WATCHLISTS:
-        USER_WATCHLISTS[key] = list(BASE_WATCHLIST)
+    load_watchlists()
+    if "shared" not in USER_WATCHLISTS:
+        USER_WATCHLISTS["shared"] = list(BASE_WATCHLIST)
         save_watchlists()
-    return USER_WATCHLISTS[key]
+    return USER_WATCHLISTS["shared"]
 
 
+load_watchlists()
 load_watchlists()
 
 STOCK_NAME_CACHE, CACHE_EXPIRE_TS = {}, 0
