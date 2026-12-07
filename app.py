@@ -353,10 +353,10 @@ def render_chart(df, title):
         title=dict(text=f"📈 {title}<br><sup>{st_badge}</sup>", font=dict(size=15), y=0.97, x=0),
         dragmode="pan",
         xaxis_rangeslider_visible=False,
-        height=520,
-        margin=dict(l=10, r=10, t=95, b=30),
+        height=540,
+        margin=dict(l=10, r=10, t=115, b=30),
         modebar=dict(orientation="h"),
-        legend=dict(orientation="h", y=1.01, x=0),
+        legend=dict(orientation="h", y=1.06, x=0, yanchor="bottom"),
         xaxis=dict(type="category", nticks=12),
         yaxis=dict(fixedrange=True),
     )
@@ -369,8 +369,6 @@ def render_chart(df, title):
             "modeBarButtonsToRemove": ["select2d", "lasso2d", "autoScale2d", "toImage"],
         },
     )
-
-
 
 
 # ================= 資料來源 =================
