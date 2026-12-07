@@ -1,0 +1,36 @@
+{
+  "_說明": [
+    "台股三引擎系統共用規則檔：app1203.py、scanner_bot1203.py、webhook_bot1202.py 啟動時都會讀取本檔（需與程式放在同一資料夾）。",
+    "讀取順序：先取 common（三支共用），再用各檔區塊（app / scanner / webhook）覆寫。要統一某個數字，刪掉該檔區塊裡的那一行即可。",
+    "百分比一律寫成小數（0.065 代表 6.5%）。找不到本檔或某欄位格式錯誤時，程式會改用內建預設值並在 log 印出警告。",
+    "未列入本檔的條件（型態細節、月線出場最小獲利、SuperTrend 參數等）仍寫在程式內。",
+    "app 的回測滑桿有固定範圍：固定停利 6~18%、收盤停損 4~10%、月線乖離 5~15%、RSI 25~40，設定值超出範圍會讓看板報錯。"
+  ],
+  "common": {
+    "be_trigger": 0.065,
+    "be_lock": 0.025,
+    "take_profit": 0.12,
+    "close_stop": 0.065,
+    "disaster_stop": 0.105,
+    "max_hold": 18,
+    "fee": 0.00585,
+    "a_shadow_live": 0.40,
+    "a_shadow_bt": 0.45,
+    "c_rsi": 30,
+    "c_rsi_bear": 28,
+    "c_bias": 0.10,
+    "min_vol": 1000,
+    "min_price": 20,
+    "cand_top": 12,
+    "top_n": 5,
+    "max_watchlist": 15
+  },
+  "app": {},
+  "scanner": {},
+  "webhook": {
+    "_備註": "以下三項與 app / scanner 刻意保持不同（維持改版前行為）；要統一就刪除這三行。",
+    "be_trigger": 0.045,
+    "be_lock": 0.015,
+    "a_shadow_live": 0.45
+  }
+}
