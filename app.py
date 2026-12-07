@@ -350,14 +350,26 @@ def render_chart(df, title):
     latest_st, latest_dir = float(st_line_full.iloc[-1]), int(st_dir_full.iloc[-1])
     st_badge = f"🟢 ST多頭支撐: {latest_st:.1f}" if latest_dir == 1 else f"🔴 ST空頭壓力: {latest_st:.1f}"
     fig.update_layout(
-        title=dict(text=f"📈 {title}<br><sup>{st_badge}</sup>", font=dict(size=15), y=0.96),
+        title=dict(text=f"📈 {title}<br><sup>{st_badge}</sup>", font=dict(size=15), y=0.97, x=0),
+        dragmode="pan",
         xaxis_rangeslider_visible=False,
-        height=500,
-        margin=dict(l=10, r=10, t=70, b=30),
+        height=520,
+        margin=dict(l=10, r=10, t=105, b=30),
+        modebar=dict(orientation="h", y=1.08, x=0),
         legend=dict(orientation="h", y=1.01, x=0),
         xaxis=dict(type="category", nticks=12),
+        yaxis=dict(fixedrange=True),
     )
-    st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
+    st.plotly_chart(
+        fig,
+        use_container_width=True,
+        config={
+            "displayModeBar": True,
+            "displaylogo": False,
+            "modeBarButtonsToRemove": ["select2d", "lasso2d", "autoScale2d", "toImage"],
+        },
+    )
+
 
 
 
