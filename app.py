@@ -4,16 +4,22 @@ import yfinance as yf
 import pandas as pd
 import numpy as np
 import plotly.graph_objects as go
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 st.set_page_config(page_title="台股 AI 全天候三引擎波段監控看板", page_icon="📊", layout="wide")
 st.markdown("""<style>
 .block-container{padding-top:1.5rem;padding-bottom:2rem;max-width:1280px}
-div[data-testid="stMetric"]{background:#FFF;border:1px solid #E2E8F0;padding:12px 16px;border-radius:10px}
-.ec{background:#F8FAFC;border-left:5px solid #2563EB;border:1px solid #E2E8F0;padding:12px 16px;border-radius:8px;margin:8px 0 12px}
+div[data-testid="stMetric"]{background:rgba(128,128,128,.10);border:1px solid rgba(128,128,128,.30);padding:12px 16px;border-radius:10px}
+.ec{background:rgba(128,128,128,.10);border:1px solid rgba(128,128,128,.30);border-left:5px solid #2563EB;padding:12px 16px;border-radius:8px;margin:8px 0 12px}
 .ec-amber{border-left-color:#D97706}.ec-green{border-left-color:#16A34A}.ec-blue{border-left-color:#2563EB}
-.et{font-size:1.1rem;font-weight:700;color:#0F172A;margin-bottom:3px}.ed{font-size:0.86rem;color:#475569;margin:0}
+.et{font-size:1.1rem;font-weight:700;margin-bottom:3px}.ed{font-size:0.86rem;opacity:.75;margin:0}
+@media (max-width:640px){
+.block-container{padding-left:1rem;padding-right:1rem}
+.et{font-size:1rem}
+div[data-testid="stHorizontalBlock"]:has(div[data-testid="stMetric"]){flex-direction:row !important;flex-wrap:wrap !important;gap:.5rem !important}
+div[data-testid="stHorizontalBlock"]:has(div[data-testid="stMetric"]) > div{flex:1 1 calc(50% - .5rem) !important;min-width:calc(50% - .5rem) !important}
+}
 </style>""", unsafe_allow_html=True)
 
 try:
@@ -303,7 +309,7 @@ def detect_sell(df):
 
 # ================= K 線圖 =================
 def render_chart(df, title):
-    days = st.radio("📅 切換 K 線天數：", (30, 60, 120, 180), index=1, horizontal=True, format_func=lambda x: f"近 {x} 日", key=f"cd_{title}")
+    days = st.radio("📅 K 線天數：", (30, 60, 120, 180), index=1, horizontal=True, format_func=lambda x: f"近 {x} 日", key=f"cd_{title}")
     lb = min(days, len(df))
     sub = df.iloc[-lb:]
     ds = [d.strftime("%m/%d") for d in sub.index]
@@ -466,6 +472,58 @@ def inst_5d(sid, token):
     return 0
 
 
+# ================= 即時報價（證交所 MIS，供自選股分頁「⚡ 即時股價」使用）=================
+MIS_BASE = "https://mis.twse." + "com.tw/stock/"
+
+
+@st.cache_data(ttl=20)
+def get_live(codes):
+    """一次查多檔盤中即時報價；回傳 ({代號: 報價}, 更新時間)，失敗時報價為空"""
+    hdr, out = {"User-Agent": "Mozilla/5.0"}, {}
+    ok = lambda v: v not in (None, "-", "")
+    try:
+        s = requests.Session()
+        s.get(MIS_BASE + "fibest.jsp", headers=hdr, timeout=4)
+        ex = "|".join(f"{m}_{c}.tw" for c in codes for m in ("tse", "otc"))
+        r = s.get(MIS_BASE + f"api/getStockInfo.jsp?ex_ch={ex}&json=1&delay=0", headers=hdr, timeout=6).json()
+        for info in r.get("msgArray", []):
+            p = info.get("z") if ok(info.get("z")) else info.get("pz")
+            if ok(p) and float(p) > 0:
+                g = lambda k: float(info[k]) if ok(info.get(k)) else None
+                d = str(info.get("d", ""))
+                out[str(info.get("c"))] = {"price": float(p), "yesterday": g("y"), "open": g("o"), "high": g("h"), "low": g("l"),
+                                           "volume": int(float(info["v"])) * 1000 if ok(info.get("v")) else None,
+                                           "date": f"{d[:4]}-{d[4:6]}-{d[6:8]}" if len(d) == 8 else None}
+    except Exception:
+        pass
+    return out, (datetime.now(timezone.utc) + timedelta(hours=8)).strftime("%H:%M:%S")
+
+
+def merge_live(df, q):
+    """把即時報價併入日K：交易日已有一根就更新，沒有就新增（日期以報價為準，假日不會多一根）"""
+    p, y = q["price"], q["yesterday"]
+    o, h, l, v = q["open"] or p, q["high"] or p, q["low"] or p, q["volume"]
+    day = q["date"] or (datetime.now(timezone.utc) + timedelta(hours=8)).strftime("%Y-%m-%d")
+    df, loc = df.copy(), df.columns.get_loc
+    if df.index[-1].strftime("%Y-%m-%d") == day:
+        df.iloc[-1, loc("Close")] = p
+        df.iloc[-1, loc("High")] = max(float(df["High"].iloc[-1]), h)
+        df.iloc[-1, loc("Low")] = min(float(df["Low"].iloc[-1]), l)
+        df.iloc[-1, loc("Open")] = o
+        if v and v > 0:
+            df.iloc[-1, loc("Volume")] = v
+    else:
+        row = df.iloc[[-1]].copy()
+        row.index = pd.DatetimeIndex([day]).tz_localize(df.index.tz)
+        row["Open"], row["High"], row["Low"], row["Close"] = o, h, l, p
+        if v and v > 0:
+            row["Volume"] = v
+        df = pd.concat([df, row])
+    if y and len(df) >= 2:
+        df.iloc[-2, loc("Close")] = y
+    return df
+
+
 # ================= 三引擎選股（單檔評估）=================
 def scan_stock(df, info, is_bear, min_vol, min_price, only_pat):
     """回傳 (引擎A, 引擎B, 引擎C)，各為表格列 dict 或 None"""
@@ -503,8 +561,8 @@ def scan_stock(df, info, is_bear, min_vol, min_price, only_pat):
     lock = f"{LOCK_TXT}{cc * LOCK_M:.1f}"
 
     def row(suffix, level, buy, sell, stop, sk):
-        return {"代號": info["id"], "名稱": f"{info['name']} {suffix}", "即時型態": pstr, "技術位階": level, "現價": f"{cc:.1f} ({pct:+.1f}%)",
-                "建議買點": buy, "抱波段賣點": sell, "雙重防守": stop, "sk": sk, "_df": df, "_lbl": f"{info['id']} {info['name']} {suffix}"}
+        return {"代號": info["id"], "名稱": f"{info['name']} {suffix}", "型態": pstr, "位階": level, "現價": f"{cc:.1f} ({pct:+.1f}%)",
+                "買點": buy, "賣點": sell, "防守": stop, "sk": sk, "_df": df, "_lbl": f"{info['id']} {info['name']} {suffix}"}
 
     a = b = c_ = None
     # 引擎 A：SuperTrend 與均線型態雙軌順勢突破
@@ -632,27 +690,27 @@ with st.sidebar:
     only_tech = st.toggle("💻 鎖定電子 / AI 族群", True)
     min_vol = st.number_input("5日均量下限 (張)", 300, 10000, R["min_vol"], 100)
     min_price = st.number_input("最低股價 (元)", 10, 200, R["min_price"], 5)
-    req_inst = st.checkbox("🏦 強制近 5 日三大法人買超 > 0", value=is_bear)
-    only_pat = st.checkbox("🕯️ 僅顯示即時反轉/突破型態", False)
+    req_inst = st.checkbox("🏦 法人5日買超才留", value=is_bear)
+    only_pat = st.checkbox("🕯️ 只看有型態", False)
     top_n = st.slider("每組顯示檔數 (TOP N)", 3, 10, R["top_n"])
     if not FINMIND_TOKEN:
         FINMIND_TOKEN = st.text_input("FinMind Token (選填)", type="password")
     if GH_TOKEN and GH_REPO:
         st.success("☁️ 自選股雲端同步已連線")
 
-st.title("📊 台股 AI 全天候三引擎波段監控看板")
+st.title("📊 台股三引擎看板")
 if twii:
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("🇹🇼 加權指數", f"{twii['close']:,.0f}", f"{twii['diff']:+,.0f} ({twii['pct']:+.2f}%)")
-    c2.metric("🛡️ 季線 (60MA)", f"{twii['ma60']:,.0f}", "空頭防守" if is_bear else "多頭順風", delta_color="inverse" if is_bear else "normal")
-    c3.metric("📐 大盤 Fib 0.500", f"{twii['fib500']:,.0f}")
-    c4.metric("📐 大盤 Fib 0.618", f"{twii['fib618']:,.0f}")
+    c2.metric("🛡️ 季線", f"{twii['ma60']:,.0f}", "空頭防守" if is_bear else "多頭順風", delta_color="inverse" if is_bear else "normal")
+    c3.metric("📐 Fib 0.5", f"{twii['fib500']:,.0f}")
+    c4.metric("📐 Fib 0.618", f"{twii['fib618']:,.0f}")
     if is_bear:
-        st.error(f"🚨 **空頭防守警報**：指數低於季線（{twii['ma60']:,.0f}），建議持股 ≤ 30%，系統已置頂引擎 C 並收緊 RSI ≤ 28。")
+        st.error(f"🚨 **空頭防守**：低於季線（{twii['ma60']:,.0f}），持股 ≤ 30%，引擎 C 置頂、RSI ≤ {R['c_rsi_bear']}。")
     else:
-        st.success(f"🟢 **多頭順風環境**：指數站穩季線（{twii['ma60']:,.0f}）之上，SuperTrend(10,3)＋移動保本（+{BE_PCT}% 鎖利 +{LOCK_PCT}%）已啟用。")
+        st.success(f"🟢 **多頭順風**：站上季線（{twii['ma60']:,.0f}），ST(10,3)＋保本（+{BE_PCT}% 鎖 +{LOCK_PCT}%）。")
 
-TAB_NAMES = ["🚀 三引擎全天候選股", "📊 2 年歷史回測驗證", "🔔 自選股階梯支撐監控"]
+TAB_NAMES = ["🚀 選股", "📊 回測", "🔔 自選股"]
 if st.query_params.get("watch", "").strip():
     t3, t1, t2 = st.tabs([TAB_NAMES[2], TAB_NAMES[0], TAB_NAMES[1]])
 else:
@@ -661,8 +719,8 @@ else:
 # ---------- 分頁 1：三引擎全天候選股 ----------
 with t1:
     b1, b2 = st.columns(2)
-    run_btn = b1.button("🚀 執行三引擎全天候掃描", type="primary", use_container_width=True)
-    if b2.button("🔄 強制更新最新報價", use_container_width=True):
+    run_btn = b1.button("🚀 執行掃描", type="primary", use_container_width=True)
+    if b2.button("🔄 更新報價", use_container_width=True):
         get_twii.clear(); dl_market.clear(); dl_single.clear()
         for k in [k for k in st.session_state if k.startswith("sl_")]:
             del st.session_state[k]
@@ -698,12 +756,12 @@ with t1:
             q_init = st.query_params.get("watch", "")
             st.session_state["wcodes"] = [x.strip() for x in q_init.split(",") if x.strip().isdigit()] if q_init else load_watchlist_gh()
 
-        sections = [(f"🧲 引擎 C：高勝率超跌止跌低接 TOP {top_n}", "觸及半年線/年線/Fib 0.786 支撐，且站上 5 日線＋RSI 勾頭確認", lb, "ec-amber"),
-                    (f"📉 引擎 B：黃金分割＋季線共振 TOP {top_n}", "季線上揚回測 Fib 0.5/0.618 且 RSI 勾頭向上", rb, "ec-green"),
-                    (f"🚀 引擎 A：ST翻綠爆量／順勢突破 TOP {top_n}", "均線多頭排列突破，或 SuperTrend(10,3) 剛翻綠＋爆量站上季線起漲點", bo, "ec-blue")]
+        sections = [(f"🧲 引擎 C：超跌止跌低接 TOP {top_n}", "半年線/年線/Fib 0.786 支撐＋站上 5 日線＋RSI 勾頭", lb, "ec-amber"),
+                    (f"📉 引擎 B：黃金分割共振 TOP {top_n}", "季線上揚回測 Fib 0.5/0.618＋RSI 勾頭", rb, "ec-green"),
+                    (f"🚀 引擎 A：順勢突破 TOP {top_n}", "均線多頭突破，或 ST(10,3) 翻綠爆量站上季線", bo, "ec-blue")]
         if not is_bear:
             sections.reverse()
-        show_cols = ["代號", "名稱", "即時型態", "5日法人", "技術位階", "現價", "建議買點", "抱波段賣點", "雙重防守"]
+        show_cols = ["代號", "名稱", "型態", "5日法人", "位階", "現價", "買點", "賣點", "防守"]
         for idx_s, (title, desc, items, css) in enumerate(sections):
             st.markdown(f'<div class="ec {css}"><div class="et">{title}（符合 {len(items)} 檔）</div><p class="ed">{desc}</p></div>', unsafe_allow_html=True)
             if not items:
@@ -712,7 +770,7 @@ with t1:
             df_show = pd.DataFrame(items[:top_n])[show_cols].copy()
             df_show.insert(0, "＋自選", df_show["代號"].isin(st.session_state["wcodes"]))
             edited_df = st.data_editor(df_show, key=f"ed_sec_{idx_s}", use_container_width=True, hide_index=True, disabled=show_cols,
-                                       column_config={"＋自選": st.column_config.CheckboxColumn("＋加入自選", help="勾選即永久同步至雲端自選股", default=False)})
+                                       column_config={"＋自選": st.column_config.CheckboxColumn("＋自選", help="勾選即同步至雲端自選股", default=False)})
             changed = False
             for _, r_row in edited_df.iterrows():
                 sid = str(r_row["代號"])
@@ -728,28 +786,28 @@ with t1:
                 sync_watch(st.session_state["wcodes"])
         if charts:
             st.divider()
-            sel = st.selectbox("🕯️ 選擇檢視五線譜＋SuperTrend K 線標的：", list(charts.keys()))
+            sel = st.selectbox("🕯️ 檢視 K 線：", list(charts.keys()))
             render_chart(*charts[sel])
 
 # ---------- 分頁 2：2 年歷史回測 ----------
 with t2:
-    st.subheader(f"📊 2 年歷史勝率與抱波段回測（40 檔代表性電子股，已扣 {FEE * 100:.3f}% 交易成本）")
+    st.subheader(f"📊 2 年回測（40 檔電子股，已扣 {FEE * 100:.3f}% 成本）")
     c1, c2, c3 = st.columns(3)
-    bt_eng = c1.selectbox("策略引擎", ["🌐 三引擎全天候組合", "🚀 引擎 A：強勢突破＋ST翻綠", "📉 引擎 B：黃金分割共振", "🧲 引擎 C：左側低接"])
-    bt_ext = c2.selectbox("出場機制", ["🛡️ 移動保本＋觸及月線/波段停利 (高勝率推薦)", "🚀 抱波段移動停利 (過月線守5日線)"])
-    bt_rsi = c3.slider("引擎 C RSI 門檻 (≤)", 25, 40, R["c_rsi"])
+    bt_eng = c1.selectbox("策略引擎", ["🌐 全天候（A+B+C）", "🚀 引擎 A：突破", "📉 引擎 B：黃金分割", "🧲 引擎 C：低接"])
+    bt_ext = c2.selectbox("出場機制", ["🛡️ 移動保本＋月線停利（推薦）", "🚀 抱波段（守5日線）"])
+    bt_rsi = c3.slider("C 的 RSI ≤", 25, 40, R["c_rsi"])
     c4, c5, c6 = st.columns(3)
-    bt_bias, bt_tp, bt_sl = c4.slider("月線負乖離 (≥%)", 5.0, 15.0, round(R["c_bias"] * 100, 6), 0.5), c5.slider("固定停利 (%)", 6.0, 18.0, round(R["take_profit"] * 100, 6), 0.5), c6.slider("收盤停損門檻 (%)", 4.0, 10.0, round(R["close_stop"] * 100, 6), 0.5)
+    bt_bias, bt_tp, bt_sl = c4.slider("月乖離 ≥%", 5.0, 15.0, round(R["c_bias"] * 100, 6), 0.5), c5.slider("停利 %", 6.0, 18.0, round(R["take_profit"] * 100, 6), 0.5), c6.slider("停損 %", 4.0, 10.0, round(R["close_stop"] * 100, 6), 0.5)
     f1, f2, f3, f4 = st.columns(4)
-    use_close_sl = f1.checkbox("✅ 收盤價確認停損", value=True)
-    use_be_lock = f2.checkbox(f"✅ 移動保本 (+{BE_PCT}%鎖+{LOCK_PCT}%)", value=True)
-    use_right_turn = f3.checkbox("✅ 止跌與年線保護", value=True)
-    use_st_bt = f4.checkbox("✅ 納入 ST(10,3) 翻綠爆量", value=True)
+    use_close_sl = f1.checkbox("✅ 收盤停損", value=True)
+    use_be_lock = f2.checkbox(f"✅ 移動保本（+{BE_PCT}%→+{LOCK_PCT}%）", value=True)
+    use_right_turn = f3.checkbox("✅ 止跌／年線保護", value=True)
+    use_st_bt = f4.checkbox("✅ 含 ST 翻綠爆量", value=True)
 
-    if st.button("🚀 執行 2 年歷史回測", type="primary", use_container_width=True):
+    if st.button("🚀 執行回測", type="primary", use_container_width=True):
         P = SimpleNamespace(eng=bt_eng, ext=bt_ext, rsi=bt_rsi, bias=bt_bias, tp=bt_tp, sl=bt_sl,
                             close_sl=use_close_sl, be_lock=use_be_lock, right_turn=use_right_turn, st_bt=use_st_bt)
-        with st.spinner("下載歷史數據模擬回測中..."):
+        with st.spinner("回測中..."):
             sdfs = dl_market(BT_UNIVERSE)
             tw = yf.download("^TWII", period="2y", progress=False, auto_adjust=True)
             if isinstance(tw.columns, pd.MultiIndex):
@@ -762,25 +820,30 @@ with t2:
             bdf = pd.DataFrame(trades)
             w = bdf[bdf["淨報酬(%)"] > 0]
             m1, m2, m3 = st.columns(3)
-            m1.metric("總交易次數", f"{len(bdf)} 次")
-            m2.metric("整體淨勝率", f"{len(w) / len(bdf) * 100:.1f}%")
-            m3.metric("平均單筆淨報酬", f"{bdf['淨報酬(%)'].mean():+.2f}%")
+            m1.metric("交易數", f"{len(bdf)} 次")
+            m2.metric("勝率", f"{len(w) / len(bdf) * 100:.1f}%")
+            m3.metric("平均報酬", f"{bdf['淨報酬(%)'].mean():+.2f}%")
             st.dataframe(bdf.groupby("引擎").agg(次數=("淨報酬(%)", "count"), 勝率=("淨報酬(%)", lambda x: round((x > 0).mean() * 100, 1)), 均報酬=("淨報酬(%)", lambda x: round(x.mean(), 2))).reset_index(), use_container_width=True, hide_index=True)
             st.dataframe(bdf.sort_values("進場日", ascending=False).head(25), use_container_width=True, hide_index=True)
         else:
-            st.warning("無符合條件之歷史訊號。")
+            st.warning("無歷史訊號。")
 
 # ---------- 分頁 3：自選股階梯支撐監控 ----------
 with t3:
-    st.subheader("🔔 自選股階梯支撐與 SuperTrend 監控")
+    st.subheader("🔔 自選股監控")
     dp = load_daily_picks_gh()
-    if dp and dp.get("all_ids"):
-        col_dp1, col_dp2 = st.columns([3, 1])
-        col_dp1.info(f"📅 最新盤後精選備份時間：**{dp.get('updated_at', '')}**（共 {len(dp['all_ids'])} 檔：{', '.join(dp['all_ids'])}）")
-        if col_dp2.button("📥 一鍵匯入盤後精選", use_container_width=True):
-            cur_list = st.session_state.get("wcodes", load_watchlist_gh())
-            merged = list(dict.fromkeys(cur_list + [str(x) for x in dp["all_ids"]]))
-            sync_watch(merged, toast=f"✅ 已將盤後精選合併至雲端自選股（共 {len(merged)} 檔）！")
+    has_dp = bool(dp and dp.get("all_ids"))
+    if has_dp:
+        st.info(f"📅 盤後精選 **{dp.get('updated_at', '')}**（{len(dp['all_ids'])} 檔：{', '.join(dp['all_ids'])}）")
+    btn_cols = st.columns(2) if has_dp else [st.container()]
+    if has_dp and btn_cols[0].button("📥 匯入精選", use_container_width=True):
+        cur_list = st.session_state.get("wcodes", load_watchlist_gh())
+        merged = list(dict.fromkeys(cur_list + [str(x) for x in dp["all_ids"]]))
+        sync_watch(merged, toast=f"✅ 已將盤後精選合併至雲端自選股（共 {len(merged)} 檔）！")
+    if btn_cols[-1].button("⚡ 即時股價", use_container_width=True):
+        st.session_state["live_on"] = True
+        get_live.clear(); dl_single.clear(); get_twii.clear()
+        st.rerun()
     fmap = get_stocks(FINMIND_TOKEN, False)
     c2n = {v["id"]: v["name"] for v in fmap.values()}
     n2c = {v["name"]: v["id"] for v in fmap.values()}
@@ -794,13 +857,22 @@ with t3:
         q = st.query_params.get("watch", "")
         st.session_state["wcodes"] = [parse_code(x) for x in q.split(",") if parse_code(x)] if q else load_watchlist_gh()
 
-    WCOLS = ["代號名稱", "現價", "買賣訊號", "RSI / 狀態", "ST(10,3)軌道", "月線", "季線", "Fib 0.618", "防守 0.786"]
+    live, live_ts = get_live(tuple(st.session_state["wcodes"])) if st.session_state.get("live_on") else ({}, "")
+    if st.session_state.get("live_on"):
+        if live:
+            st.caption(f"⚡ 即時報價 {live_ts}（{len(live)}/{len(st.session_state['wcodes'])} 檔）")
+        else:
+            st.warning("⚠️ 即時報價取得失敗，暫用日K資料")
+
+    WCOLS = ["股票", "現價", "訊號", "RSI/狀態", "ST軌道", "月線", "季線", "Fib 0.618", "防守0.786"]
     rows, wcharts, vcodes = [], {}, []
     for c in st.session_state["wcodes"]:
         df = dl_single(c)
         if len(df) < 60:
             continue
         vcodes.append(c)
+        if c in live:
+            df = merge_live(df, live[c])
         lbl = f"{c} {c2n.get(c, '')}".strip()
         cc, pc = float(df["Close"].iloc[-1]), float(df["Close"].iloc[-2])
         m20, m60, rsi = float(df["Close"].rolling(20).mean().iloc[-1]), float(df["Close"].rolling(60).mean().iloc[-1]), float(calc_rsi(df["Close"], 14).iloc[-1])
@@ -816,17 +888,17 @@ with t3:
         pat = " ".join([f"▼{x}" for x in stags] + [f"▲{x}" for x in bt]) or "—"
         stat = (f"🚨賣訊({'/'.join(stags)})" if stags else "🟢ST剛翻綠" if st_flip else "⚠️破0.786" if cc < f7
                 else "🔻季線下" if cc < m60 else "🧲超賣" if rsi <= 30 else "🟢守穩")
-        rows.append({"代號名稱": lbl, "現價": f"{cc:.1f} ({(cc - pc) / pc * 100:+.1f}%)", "買賣訊號": pat, "RSI / 狀態": f"{rsi:.0f} / {stat}",
-                     "ST(10,3)軌道": f"🟢支撐 {st_val:.1f}" if st_dir == 1 else f"🔴壓力 {st_val:.1f}",
-                     "月線": f"{m20:.1f}", "季線": f"{m60:.1f}", "Fib 0.618": f"{f6:.1f}", "防守 0.786": f"{f7:.1f}"})
+        rows.append({"股票": lbl, "現價": f"{'⚡' if c in live else ''}{cc:.1f} ({(cc - pc) / pc * 100:+.1f}%)", "訊號": pat, "RSI/狀態": f"{rsi:.0f} / {stat}",
+                     "ST軌道": f"🟢支撐 {st_val:.1f}" if st_dir == 1 else f"🔴壓力 {st_val:.1f}",
+                     "月線": f"{m20:.1f}", "季線": f"{m60:.1f}", "Fib 0.618": f"{f6:.1f}", "防守0.786": f"{f7:.1f}"})
         wcharts[lbl] = (df, lbl)
 
     edf = st.data_editor(pd.DataFrame(rows) if rows else pd.DataFrame(columns=WCOLS), num_rows="dynamic", use_container_width=True, hide_index=True)
-    ncodes = [parse_code(r.get("代號名稱")) for _, r in edf.iterrows() if parse_code(r.get("代號名稱"))]
+    ncodes = [parse_code(r.get("股票")) for _, r in edf.iterrows() if parse_code(r.get("股票"))]
     ncodes = list(dict.fromkeys([c for c in ncodes if len(dl_single(c)) >= 60]))
     if ncodes != vcodes:
         sync_watch(ncodes)
     if wcharts:
         st.divider()
-        sw = st.selectbox("📈 選擇自選股預覽五線譜＋SuperTrend K 線圖：", list(wcharts.keys()))
+        sw = st.selectbox("📈 K 線預覽：", list(wcharts.keys()))
         render_chart(*wcharts[sw])
