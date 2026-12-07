@@ -128,8 +128,10 @@ def fetch_realtime_quote(stock_id):
             raw_p = info.get("z") if ok(info.get("z")) else info.get("pz")
             if ok(raw_p) and float(raw_p) > 0:
                 g = lambda k: float(info[k]) if ok(info.get(k)) else None
+                d = str(info.get("d", ""))
                 return {"price": float(raw_p), "yesterday": g("y"), "open": g("o"), "high": g("h"), "low": g("l"),
-                        "volume": int(float(info["v"])) * 1000 if ok(info.get("v")) else None}
+                        "volume": int(float(info["v"])) * 1000 if ok(info.get("v")) else None,
+                        "date": f"{d[:4]}-{d[4:6]}-{d[6:8]}" if len(d) == 8 else None}
     except Exception as e:
         print(f"即時報價略過 ({stock_id}): {e}")
     return None
@@ -307,10 +309,10 @@ def _load_df(stock_id):
 
 
 def _merge_live(df, rt):
-    """把盤中即時報價併入日K最後一根（或新增今日一根）"""
+    """把即時報價併入日K：報價日已有一根就更新，沒有就新增（日期以報價為準，假日不會多一根）"""
     p, y = rt["price"], rt["yesterday"]
     o, h, l, v = rt["open"] or p, rt["high"] or p, rt["low"] or p, rt["volume"]
-    today = now_tw().strftime("%Y-%m-%d")
+    today = rt.get("date") or now_tw().strftime("%Y-%m-%d")
     loc = df.columns.get_loc
     if df.index[-1].strftime("%Y-%m-%d") == today:
         df.iloc[-1, loc("Close")] = p
@@ -321,7 +323,7 @@ def _merge_live(df, rt):
             df.iloc[-1, loc("Volume")] = v
     else:
         row = df.iloc[[-1]].copy()
-        row.index = pd.to_datetime([today])
+        row.index = pd.DatetimeIndex([today]).tz_localize(df.index.tz)
         row["Open"], row["High"], row["Low"], row["Close"] = o, h, l, p
         if v and v > 0:
             row["Volume"] = v
