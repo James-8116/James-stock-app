@@ -783,8 +783,11 @@ with t1:
                 charts[x["_lbl"]] = (x["_df"], f"{x['_lbl']} — {x['現價']}")
 
         if "wcodes" not in st.session_state:
-            q_init = st.query_params.get("watch", "")
-            st.session_state["wcodes"] = [x.strip() for x in q_init.split(",") if x.strip().isdigit()] if q_init else load_watchlist_gh()
+            if GH_TOKEN and GH_REPO:
+                st.session_state["wcodes"] = load_watchlist_gh()
+            else:
+                q_init = st.query_params.get("watch", "")
+                st.session_state["wcodes"] = [x.strip() for x in q_init.split(",") if x.strip().isdigit()] if q_init else ["2330", "2303"]
 
         sections = [(f"🧲 引擎 C：超跌止跌低接 TOP {top_n}", "半年線/年線/Fib 0.786 支撐＋站上 5 日線＋RSI 勾頭", lb, "ec-amber"),
                     (f"📉 引擎 B：黃金分割共振 TOP {top_n}", "季線上揚回測 Fib 0.5/0.618＋RSI 勾頭", rb, "ec-green"),
@@ -884,8 +887,11 @@ with t3:
         return d[:4] if len(d) >= 4 else n2c.get(s, next((cid for cn, cid in n2c.items() if s and s in cn), ""))
 
     if "wcodes" not in st.session_state:
-        q = st.query_params.get("watch", "")
-        st.session_state["wcodes"] = [parse_code(x) for x in q.split(",") if parse_code(x)] if q else load_watchlist_gh()
+        if GH_TOKEN and GH_REPO:
+            st.session_state["wcodes"] = load_watchlist_gh()
+        else:
+            q = st.query_params.get("watch", "")
+            st.session_state["wcodes"] = [parse_code(x) for x in q.split(",") if parse_code(x)] if q else ["2330", "2303"]
 
     live, live_ts = get_live(tuple(st.session_state["wcodes"])) if st.session_state.get("live_on") else ({}, "")
     if st.session_state.get("live_on"):
