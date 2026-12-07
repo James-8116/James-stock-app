@@ -280,7 +280,7 @@ def detect_patterns(df, strict=False):
 
 
 def detect_sell(df):
-    """高檔反轉與 M 頭破頸線避雷型態"""
+    """高檔反轉、M 頭破頸線與反彈遇 Fib 壓力收黑型態"""
     if len(df) < 60:
         return []
     o, h, c = [float(df[k].iloc[-1]) for k in ("Open", "High", "Close")]
@@ -289,7 +289,8 @@ def detect_sell(df):
     ma20, ma20p = float(df["Close"].rolling(20).mean().iloc[-1]), float(df["Close"].rolling(20).mean().iloc[-2])
     ma60 = float(df["Close"].rolling(60).mean().iloc[-1])
     h20 = float(df["High"].iloc[-20:].max())
-    near_h = h >= h20 * 0.995 and float(calc_rsi(df["Close"], 14).iloc[-1]) >= 58.0
+    rsi = float(calc_rsi(df["Close"], 14).iloc[-1])
+    near_h = h >= h20 * 0.995 and rsi >= 58.0
     tags = []
     if near_h and (cp2 - op2 > cp2 * 0.012) and abs(cp - op) <= (cp2 - op2) * 0.5 and c < o and c <= (op2 + cp2) / 2.0:
         tags.append("高檔夜星")
@@ -299,6 +300,17 @@ def detect_sell(df):
         tags.append("高檔避雷針")
     if cp >= ma20p and cp >= ma60 * 0.98 and c < ma20 and c < o and (c - cp) / cp * 100 <= -2.0:
         tags.append("破月線轉弱")
+
+    # 新增：低檔反彈觸及 Fib 0.500 或 0.618 壓力區收黑（短線停利提示）
+    sub60 = df.iloc[-60:]
+    h60, l60 = float(sub60["High"].max()), float(sub60["Low"].min())
+    sw = h60 - l60
+    if sw > 0 and c < ma60 and c < o and not tags:
+        f5, f6 = h60 - sw * 0.5, h60 - sw * 0.618
+        hit_fib = any(h >= lv * 0.992 and c <= lv * 1.015 for lv in (f5, f6))
+        if hit_fib and (c < cp or (h - o) >= abs(c - o) * 0.5):
+            tags.append("反彈遇壓")
+
     h1, h2, mid = _swings(df, "M")
     if len(mid) >= 5 and h1 > 0:
         m_neck = float(mid["Low"].min())
