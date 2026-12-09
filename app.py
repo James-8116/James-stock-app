@@ -989,7 +989,7 @@ with t3:
         else:
             st.warning("⚠️ 即時報價取得失敗，暫用日K資料")
 
-    WCOLS = ["股票", "現價", "訊號", "ST軌道", "月線", "季線", "Fib 0.618", "防守0.786", "RSI/狀態"]
+    WCOLS = ["股票", "現價", "買點區間", "目標賣點", "訊號", "ST軌道", "月線", "季線", "Fib 0.618", "防守0.786", "RSI/狀態"]
     rows, wcharts, vcodes = [], {}, []
     for c in st.session_state["wcodes"]:
         df = dl_single(c)
@@ -1000,7 +1000,9 @@ with t3:
             df = merge_live(df, live[c])
         lbl = f"{c} {c2n.get(c, '')}".strip()
         cc, pc = float(df["Close"].iloc[-1]), float(df["Close"].iloc[-2])
+        m5 = float(df["Close"].rolling(5).mean().iloc[-1])
         m20, m60, rsi = float(df["Close"].rolling(20).mean().iloc[-1]), float(df["Close"].rolling(60).mean().iloc[-1]), float(calc_rsi(df["Close"], 14).iloc[-1])
+        h20 = float(df["High"].iloc[-20:].max())
         h60, l60 = float(df["High"].iloc[-60:].max()), float(df["Low"].iloc[-60:].min())
         f6, f7 = h60 - (h60 - l60) * 0.618, h60 - (h60 - l60) * 0.786
         st_line_s, st_dir_s = calc_supertrend(df, period=10, multiplier=3.0)
@@ -1013,9 +1015,25 @@ with t3:
         pat = " ".join([f"▼{x}" for x in stags] + [f"▲{x}" for x in bt]) or "—"
         stat = (f"🚨賣訊({'/'.join(stags)})" if stags else "🟢ST剛翻綠" if st_flip else "⚠️破0.786" if cc < f7
                 else "🔻季線下" if cc < m60 else "🧲超賣" if rsi <= 30 else "🟢守穩")
-        rows.append({"股票": lbl, "現價": f"{'⚡' if c in live else ''}{cc:.1f} ({(cc - pc) / pc * 100:+.1f}%)", "訊號": pat, "RSI/狀態": f"{rsi:.0f} / {stat}",
+
+        # 動態計算明確的「買點區間」與「目標賣點」
+        if cc >= m20 and st_dir == 1:
+            sup_b = max(m5, st_val) if max(m5, st_val) <= cc * 1.01 else m20
+            buy_rng = f"{sup_b * 0.995:.1f}~{sup_b * 1.008:.1f}"
+            tgt_p = max(h20, cc * 1.065)
+            sell_rng = f"前高 {tgt_p:.1f} / 守ST({st_val:.1f})"
+        else:
+            cands = [x for x in (f6, m60, f7) if x <= cc * 1.02]
+            sup_b = max(cands) if cands else f7
+            buy_rng = f"{sup_b * 0.99:.1f}~{sup_b * 1.005:.1f}"
+            res_p = m20 if cc < m20 else (st_val if st_dir == -1 else h20)
+            sell_rng = f"觸月線({res_p:.1f})落袋" if cc < m20 else f"壓力 {res_p:.1f} 落袋"
+
+        rows.append({"股票": lbl, "現價": f"{'⚡' if c in live else ''}{cc:.1f} ({(cc - pc) / pc * 100:+.1f}%)",
+                     "買點區間": buy_rng, "目標賣點": sell_rng, "訊號": pat,
                      "ST軌道": f"🟢支撐 {st_val:.1f}" if st_dir == 1 else f"🔴壓力 {st_val:.1f}",
-                     "月線": f"{m20:.1f}", "季線": f"{m60:.1f}", "Fib 0.618": f"{f6:.1f}", "防守0.786": f"{f7:.1f}"})
+                     "月線": f"{m20:.1f}", "季線": f"{m60:.1f}", "Fib 0.618": f"{f6:.1f}", "防守0.786": f"{f7:.1f}",
+                     "RSI/狀態": f"{rsi:.0f} / {stat}"})
         wcharts[lbl] = (df, lbl)
 
     df_watch = pd.DataFrame(rows) if rows else pd.DataFrame(columns=WCOLS)
