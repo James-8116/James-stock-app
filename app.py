@@ -862,7 +862,7 @@ with t1:
                     (f"🚀 引擎 A：順勢突破 TOP {top_n}", "均線多頭突破，或 ST(10,3) 翻綠爆量站上季線", bo, "ec-blue")]
         if not is_bear:
             sections.reverse()
-        show_cols = ["代號", "名稱", "型態", "5日法人", "位階", "現價", "買點", "賣點", "防守"]
+        show_cols = ["代號", "名稱", "型態", "現價", "買點", "賣點", "防守", "5日法人", "位階"]
         for idx_s, (title, desc, items, css) in enumerate(sections):
             st.markdown(f'<div class="ec {css}"><div class="et">{title}（符合 {len(items)} 檔）</div><p class="ed">{desc}</p></div>', unsafe_allow_html=True)
             if not items:
