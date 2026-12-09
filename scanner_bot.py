@@ -321,7 +321,7 @@ def download_all(tickers, batch_size=200):
     for i in range(0, len(tickers), batch_size):
         batch = tickers[i:i + batch_size]
         try:
-            data = yf.download(batch, period="14mo", group_by="ticker", progress=False, threads=True, auto_adjust=True)
+            data = yf.download(batch, period="2y", group_by="ticker", progress=False, threads=True, auto_adjust=True)
             for t in batch:
                 if t in data.columns.get_level_values(0):
                     d = data[t].dropna(subset=["Close", "Volume"])
