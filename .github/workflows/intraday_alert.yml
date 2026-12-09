@@ -33,7 +33,7 @@ jobs:
           LINE_USER_ID: ${{ secrets.LINE_USER_ID }}
           LINE_TOKEN: ${{ secrets.LINE_TOKEN }}
           USER_ID: ${{ secrets.USER_ID }}
-          STREAMLIT_APP_URL: "https://streamlit.app"
+          STREAMLIT_APP_URL: "https://james-stockapp.streamlit.app"
         run: python scanner_bot.py alert
 
       - name: Commit alert state
