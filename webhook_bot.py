@@ -126,7 +126,6 @@ def get_user_watchlist(user_id):
 
 
 load_watchlists()
-load_watchlists()
 
 STOCK_NAME_CACHE, CACHE_EXPIRE_TS = {}, 0
 
@@ -237,6 +236,15 @@ def detect_chart_patterns(df):
         fl1, fl2 = float(flag["Low"].iloc[:3].min()), float(flag["Low"].iloc[-3:].min())
         if fh2 < fh1 and fl2 <= fl1 and fl2 > pole_low + (pole_high - pole_low) * 0.45 and float(flag["Volume"].mean()) < float(vs.iloc[-20:-8].mean()) * 0.85 and c > fh2 and c > o and pct >= 2.0:
             buy.append("看漲旗型")
+
+    # 低檔反彈觸及 Fib 0.500 或 0.618 壓力區收黑（短線停利提示）
+    ma60 = float(df["Close"].rolling(60).mean().iloc[-1])
+    h60, l60 = float(df["High"].iloc[-60:].max()), float(df["Low"].iloc[-60:].min())
+    sw = h60 - l60
+    if sw > 0 and c < ma60 and c < o and not sell:
+        f5, f6 = h60 - sw * 0.5, h60 - sw * 0.618
+        if any(h >= lv * 0.992 and c <= lv * 1.015 for lv in (f5, f6)) and (c < cp or (h - o) >= abs(c - o) * 0.5):
+            sell.append("反彈遇壓")
 
     h1, h1i, h2, h2i = float(left["High"].max()), left["High"].idxmax(), float(right["High"].max()), right["High"].idxmax()
     mid_m = win.loc[h1i:h2i]
@@ -721,17 +729,16 @@ def cmd_del(wl, codes):
 def handle_text(user_text, user_id):
     """回傳要送出的 LINE 訊息（單一訊息 dict），無需回覆則回傳 None"""
     wl = get_user_watchlist(user_id)
-    key = user_id or "default"
     full = lambda pat: re.fullmatch(pat, user_text, re.IGNORECASE)
 
     if full(r"(清單|列表|自選清單|我的自選|list|help|\?|？|說明|指令)"):
         return say(format_watchlist_summary(wl))
     if full(r"(重設自選|重置自選|恢復預設|reset)"):
-        USER_WATCHLISTS[key] = list(BASE_WATCHLIST)
+        wl[:] = list(BASE_WATCHLIST)
         save_watchlists()
-        return say("✅ 已將自選股恢復為預設清單：\n" + format_watchlist_summary(USER_WATCHLISTS[key]))
+        return say("✅ 已將自選股恢復為預設清單：\n" + format_watchlist_summary(wl))
     if full(r"(清空自選|清除自選|clear)"):
-        USER_WATCHLISTS[key] = []
+        wl.clear()
         save_watchlists()
         return say("🗑️ 已清空你的自選股清單。\n隨時可輸入「新增 2330」重新加入。")
     if (m := re.match(r"^(?:新增|加入|add|\+)\s*(.+)$", user_text, re.IGNORECASE)):
