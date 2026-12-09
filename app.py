@@ -989,7 +989,7 @@ with t3:
         else:
             st.warning("⚠️ 即時報價取得失敗，暫用日K資料")
 
-    WCOLS = ["股票", "現價", "訊號", "RSI/狀態", "ST軌道", "月線", "季線", "Fib 0.618", "防守0.786"]
+    WCOLS = ["股票", "現價", "訊號", "ST軌道", "月線", "季線", "Fib 0.618", "防守0.786", "RSI/狀態"]
     rows, wcharts, vcodes = [], {}, []
     for c in st.session_state["wcodes"]:
         df = dl_single(c)
