@@ -795,27 +795,48 @@ with t1:
             if not items:
                 st.info("今日無符合條件之標的。")
                 continue
-            df_show = pd.DataFrame(items[:top_n])[show_cols].copy()
-            df_show.insert(0, "＋自選", df_show["代號"].isin(st.session_state["wcodes"]))
-            edited_df = st.data_editor(df_show, key=f"ed_sec_{idx_s}", use_container_width=True, hide_index=True, disabled=show_cols,
-                                       column_config={"＋自選": st.column_config.CheckboxColumn("＋自選", help="勾選即同步至雲端自選股", default=False)})
-            changed = False
-            for _, r_row in edited_df.iterrows():
-                sid = str(r_row["代號"])
-                if r_row["＋自選"] and sid not in st.session_state["wcodes"]:
-                    st.session_state["wcodes"].append(sid)
-                    st.toast(f"✅ 已將 {sid} 永久加入自選股！")
-                    changed = True
-                elif not r_row["＋自選"] and sid in st.session_state["wcodes"]:
-                    st.session_state["wcodes"].remove(sid)
-                    st.toast(f"➖ 已將 {sid} 移出自選股")
-                    changed = True
-            if changed:
-                sync_watch(st.session_state["wcodes"])
+            top_items = items[:top_n]
+            df_show = pd.DataFrame(top_items)[show_cols].copy()
+            sel_ev = st.dataframe(
+                df_show,
+                key=f"df_sec_{idx_s}",
+                use_container_width=True,
+                hide_index=True,
+                on_select="rerun",
+                selection_mode="single-row",
+            )
+            sel_r = sel_ev.selection.rows if sel_ev and sel_ev.selection else []
+            if sel_r and sel_r[0] < len(top_items):
+                picked_lbl = top_items[sel_r[0]]["_lbl"]
+                if st.session_state.get("scan_chart_lbl") != picked_lbl:
+                    st.session_state["scan_chart_lbl"] = picked_lbl
+
+            # 保留快速勾選加入/移出自選股（收合在表格下方，不干擾點擊看線）
+            with st.expander(f"⭐ 快速增刪自選股（{title.split('：')[0]}）"):
+                df_chk = df_show[["代號", "名稱"]].copy()
+                df_chk.insert(0, "＋自選", df_chk["代號"].isin(st.session_state["wcodes"]))
+                edited_df = st.data_editor(df_chk, key=f"ed_sec_{idx_s}", use_container_width=True, hide_index=True, disabled=["代號", "名稱"],
+                                           column_config={"＋自選": st.column_config.CheckboxColumn("＋自選", help="勾選即同步至雲端自選股", default=False)})
+                changed = False
+                for _, r_row in edited_df.iterrows():
+                    sid = str(r_row["代號"])
+                    if r_row["＋自選"] and sid not in st.session_state["wcodes"]:
+                        st.session_state["wcodes"].append(sid)
+                        st.toast(f"✅ 已將 {sid} 永久加入自選股！")
+                        changed = True
+                    elif not r_row["＋自選"] and sid in st.session_state["wcodes"]:
+                        st.session_state["wcodes"].remove(sid)
+                        st.toast(f"➖ 已將 {sid} 移出自選股")
+                        changed = True
+                if changed:
+                    sync_watch(st.session_state["wcodes"])
+
         if charts:
             st.divider()
-            sel = st.selectbox("🕯️ 檢視 K 線：", list(charts.keys()))
-            render_chart(*charts[sel])
+            cur_lbl = st.session_state.get("scan_chart_lbl")
+            if cur_lbl not in charts:
+                cur_lbl = next(iter(charts.keys()))
+            render_chart(*charts[cur_lbl])
 
 # ---------- 分頁 2：2 年歷史回測 ----------
 with t2:
