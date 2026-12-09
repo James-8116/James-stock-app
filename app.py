@@ -740,12 +740,7 @@ if twii:
     else:
         st.success(f"🟢 **多頭順風**：站上季線（{twii['ma60']:,.0f}），ST(10,3)＋保本（+{BE_PCT}% 鎖 +{LOCK_PCT}%）。")
 
-TAB_NAMES = ["🚀 選股", "📊 回測", "🔔 自選股"]
-if st.query_params.get("watch", "").strip():
-    t3, t1, t2 = st.tabs([TAB_NAMES[2], TAB_NAMES[0], TAB_NAMES[1]])
-else:
-    t1, t2, t3 = st.tabs(TAB_NAMES)
-
+t3, t1, t2 = st.tabs(["🔔 自選股", "🚀 選股", "📊 回測"])
 # ---------- 分頁 1：三引擎全天候選股 ----------
 with t1:
     b1, b2 = st.columns(2)
@@ -929,12 +924,26 @@ with t3:
                      "月線": f"{m20:.1f}", "季線": f"{m60:.1f}", "Fib 0.618": f"{f6:.1f}", "防守0.786": f"{f7:.1f}"})
         wcharts[lbl] = (df, lbl)
 
-    edf = st.data_editor(pd.DataFrame(rows) if rows else pd.DataFrame(columns=WCOLS), num_rows="dynamic", use_container_width=True, hide_index=True)
-    ncodes = [parse_code(r.get("股票")) for _, r in edf.iterrows() if parse_code(r.get("股票"))]
-    ncodes = list(dict.fromkeys([c for c in ncodes if len(dl_single(c)) >= 60]))
-    if ncodes != vcodes:
-        sync_watch(ncodes)
+    df_watch = pd.DataFrame(rows) if rows else pd.DataFrame(columns=WCOLS)
+    sel_event = st.dataframe(
+        df_watch,
+        use_container_width=True,
+        hide_index=True,
+        on_select="rerun",
+        selection_mode="single-row",
+        key="watch_table_sel",
+    )
+
+    with st.expander("✏️ 編輯自選股清單（新增 / 刪除）"):
+        edf = st.data_editor(df_watch[["股票"]], num_rows="dynamic", use_container_width=True, hide_index=True, key="watch_editor")
+        ncodes = [parse_code(r.get("股票")) for _, r in edf.iterrows() if parse_code(r.get("股票"))]
+        ncodes = list(dict.fromkeys([c for c in ncodes if len(dl_single(c)) >= 60]))
+        if ncodes != vcodes:
+            sync_watch(ncodes)
+
     if wcharts:
         st.divider()
-        sw = st.selectbox("📈 K 線預覽：", list(wcharts.keys()))
-        render_chart(*wcharts[sw])
+        sel_rows = sel_event.selection.rows if sel_event and sel_event.selection else []
+        sel_idx = sel_rows[0] if (sel_rows and sel_rows[0] < len(rows)) else 0
+        target_lbl = rows[sel_idx]["股票"]
+        render_chart(*wcharts[target_lbl])
