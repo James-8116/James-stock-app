@@ -462,7 +462,7 @@ def dl_market(tickers):
     for idx, i in enumerate(range(0, len(tickers), bs)):
         batch = tickers[i:i + bs]
         try:
-            data = yf.download(batch, period="14mo", group_by="ticker", progress=False, threads=True, auto_adjust=True)
+            data = yf.download(batch, period="2y", group_by="ticker", progress=False, threads=True, auto_adjust=True)
             for t in batch:
                 if t in data.columns.get_level_values(0):
                     d = data[t].dropna(subset=["Close", "Volume"])
@@ -478,9 +478,9 @@ def dl_market(tickers):
 
 @st.cache_data(ttl=300)
 def dl_single(code):
-    df = yf.download(f"{code}.TW", period="14mo", progress=False, auto_adjust=True)
+    df = yf.download(f"{code}.TW", period="2y", progress=False, auto_adjust=True)
     if df.empty:
-        df = yf.download(f"{code}.TWO", period="14mo", progress=False, auto_adjust=True)
+        df = yf.download(f"{code}.TWO", period="2y", progress=False, auto_adjust=True)
     if isinstance(df.columns, pd.MultiIndex):
         df.columns = df.columns.get_level_values(0)
     return df
