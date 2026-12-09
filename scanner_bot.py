@@ -479,7 +479,7 @@ def scan_stock(df, info, is_bear, min_vol=None, min_price=None):
         n240 = m240 is not None and not pd.isna(m240) and near(m240, 0.04)
         nf7 = near(f7, 0.035)
         right_turn = (cc >= m5 * 0.99 or cc > co) and rsi >= prsi * 0.98
-        cond_c_wave = any(k in pstr for k in ("🌊C浪止跌", "島狀反轉")) and cc > co
+        cond_c_wave = any(k in pstr for k in ("🌊C浪止跌", "島狀反轉")) and cc > co and rsi <= 58 and b20 <= 0.08
         rsi_lim = (R["c_rsi_bear"] + 6) if is_bear else (R["c_rsi"] + 5)
         if ((n120 or n240 or nf7) and (rsi <= rsi_lim or b20 <= -(R["c_bias"] * 0.85)) and right_turn) or cond_c_wave:
             stag = "🌊C浪止跌" if "🌊C浪止跌" in pstr else ("島狀反轉" if "島狀反轉" in pstr else ("🧲年線" if n240 else ("🧲半年線" if n120 else "🧲Fib786")))
