@@ -374,7 +374,7 @@ def get_stocks():
     """上市櫃電子科技類股名單 {代號.TW/.TWO: {id, name}}"""
     smap = {}
     for url, suf, kc, kn, ki in [(TWSE_OPENAPI_URL, ".TW", "公司代號", "公司簡稱", "產業別"),
-                                 (TPEX_OPENAPI_URL, ".TWO", "SecuritiesCompanyCode", "CompanyAbbreviation", "SecuritiesIndustryCode")]:
+                                 (TPEX_OPENAPI_URL, ".TWO", "公司代號", "公司簡稱", "產業別")]:
         try:
             r = requests.get(url, headers=HDR, timeout=12)
             if r.status_code == 200:
@@ -384,7 +384,7 @@ def get_stocks():
                         smap[c + suf] = {"id": c, "name": n}
         except Exception as e:
             print(f"OpenAPI 讀取略過 ({suf}): {e}")
-    if not smap:
+    if not any(k.endswith(".TWO") for k in smap):
         try:
             import twstock
             for c, info in twstock.codes.items():
