@@ -30,9 +30,13 @@ HDR = {"User-Agent": "Mozilla/5.0"}
 
 
 # ================= 共用規則（rules.json）=================
-RULE_DEFAULTS = {"be_trigger": 0.065, "be_lock": 0.025, "close_stop": 0.065, "a_shadow_live": 0.40, "c_rsi": 30, "c_rsi_bear": 28, "c_bias": 0.10,
-                 "min_vol": 1000, "min_price": 20, "cand_top": 12, "top_n": 5, "alert_min_elapsed": 30}
-
+RULE_DEFAULTS = {
+    "be_trigger": 0.065, "be_lock": 0.025, "close_stop": 0.065, "a_shadow_live": 0.40,
+    "c_rsi": 30, "c_rsi_bear": 28, "c_bias": 0.10, "min_vol": 1000, "min_price": 20,
+    "cand_top": 12, "top_n": 5, "alert_min_elapsed": 30,
+    "wave_short_days": 140, "wave_short_scale": 0.65,
+    "wave_long_days": 480, "wave_long_scale": 1.15
+}
 
 def load_rules(section):
     """讀取同資料夾的 rules.json：common 為三支共用值、section 為本檔專屬覆寫；缺檔或欄位錯誤時用內建預設"""
