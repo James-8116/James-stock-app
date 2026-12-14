@@ -961,11 +961,29 @@ with st.sidebar:
 
 st.title("📊 台股三引擎看板")
 if twii:
-    c1, c2, c3, c4 = st.columns(4)
+    # 🌊 計算大盤即時波浪位階（隨左側波浪天數滑桿同步更新）
+    tw_df = fetch_hist("^TWII")
+    tw_wave_status, tw_wave_sub = "震盪整理中", f"季線 {twii['ma60']:,.0f}（{'空頭' if is_bear else '多頭'}）"
+    if tw_df is not None and len(tw_df) >= 60:
+        w_pats, _ = detect_patterns(tw_df)
+        w_hits = [p for p in w_pats if p.startswith("🌊")]
+        if w_hits:
+            tw_wave_status = " / ".join(w_hits)
+            tw_wave_sub = "觸發波浪轉折訊號"
+        else:
+            w_scales = st.session_state.get("wave_cfg") or (
+                (R["wave_short_days"], R["wave_short_scale"], "中短"),
+                (R["wave_long_days"], R["wave_long_scale"], "大浪"),
+            )
+            lb_s = int(w_scales[0][0])
+            sub_c = tw_df["Close"].iloc[-lb_s:]
+            pos_pct = (twii["close"] - float(sub_c.min())) / max(float(sub_c.max()) - float(sub_c.min()), 1e-6) * 100
+            tw_wave_status = f"中短波段 {pos_pct:.0f}% 位階"
+            tw_wave_sub = f"高 {float(sub_c.max()):,.0f} / 低 {float(sub_c.min()):,.0f}"
+
+    c1, c2 = st.columns(2)
     c1.metric("🇹🇼 加權指數", f"{twii['close']:,.0f}", f"{twii['diff']:+,.0f} ({twii['pct']:+.2f}%)")
-    c2.metric("🛡️ 季線", f"{twii['ma60']:,.0f}", "空頭防守" if is_bear else "多頭順風", delta_color="inverse" if is_bear else "normal")
-    c3.metric("📐 Fib 0.5", f"{twii['fib500']:,.0f}")
-    c4.metric("📐 Fib 0.618", f"{twii['fib618']:,.0f}")
+    c2.metric("🌊 大盤波浪位階", tw_wave_status, tw_wave_sub)
     if is_bear:
         st.error(f"🚨 **空頭防守**：低於季線（{twii['ma60']:,.0f}），持股 ≤ 30%，引擎 C 置頂、RSI ≤ {R['c_rsi_bear']}。")
     else:
