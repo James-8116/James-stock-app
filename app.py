@@ -857,6 +857,16 @@ with st.sidebar:
     req_inst = st.checkbox("🏦 法人5日買超才留", value=is_bear)
     only_pat = st.checkbox("🕯️ 只看有型態", False)
     top_n = st.slider("每組顯示檔數 (TOP N)", 3, 10, R["top_n"])
+    with st.expander("🌊 波浪理論時間設定"):
+        w_short_d = st.slider("中短浪回溯天數", 40, 240, R["wave_short_days"], 10)
+        w_short_s = st.slider("中短浪轉折靈敏度", 0.40, 1.00, float(R["wave_short_scale"]), 0.05)
+        w_long_d = st.slider("大浪回溯天數", 200, 500, R["wave_long_days"], 20)
+        w_long_s = st.slider("大浪轉折靈敏度", 0.80, 1.60, float(R["wave_long_scale"]), 0.05)
+        st.session_state["wave_cfg"] = (
+            (w_short_d, w_short_s, "中短"),
+            (w_long_d, w_long_s, "大浪"),
+        )
+ 
     if not FINMIND_TOKEN:
         FINMIND_TOKEN = st.text_input("FinMind Token (選填)", type="password")
     if GH_TOKEN and GH_REPO:
