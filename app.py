@@ -302,56 +302,71 @@ def detect_patterns(df, strict=False):
         if gap_down_lvl and l > float(df["High"].iloc[-2]) * 1.003 and c > o and c >= gap_down_lvl:
             add("島狀反轉", 45)
 
-    # 3. 近 2 年艾略特波浪理論（ZigZag 轉折點偵測，過濾 8% 以下雜波）
-    if len(df) >= 180:
-        w_df = df.iloc[-480:-1]
+    # 3. 自適應多時間尺度艾略特波浪理論（ATR 動態轉折 ＋ 雙週期碎形 ＋ Fib 時間窗）
+    atr_v = float(calc_atr(df, 14).iloc[-1]) if len(df) >= 15 else c * 0.025
+    atr_pct = (atr_v / max(c, 1e-6)) if not pd.isna(atr_v) else 0.025
+    base_zz = min(max(atr_pct * 3.2, 0.04), 0.14)  # 依個股波動自動調整 4% ~ 14%
+    vol_ok = float(vs.iloc[-1]) > float(vs.iloc[-11:-1].mean()) * 1.2
+
+    for lookback, scale, lvl_tag in ((140, 0.65, "中短"), (480, 1.15, "大浪")):
+        if len(df) < lookback:
+            continue
+        zz = min(max(base_zz * scale, 0.035), 0.16)
+        w_df = df.iloc[-lookback:-1]
         pivots = []
         trend_w, last_p, last_i = 0, float(w_df["Close"].iloc[0]), 0
         for idx_w in range(1, len(w_df)):
             hi_w, lo_w = float(w_df["High"].iloc[idx_w]), float(w_df["Low"].iloc[idx_w])
             if trend_w == 0:
-                if hi_w >= last_p * 1.08:
+                if hi_w >= last_p * (1 + zz):
                     pivots.append(("L", last_i, last_p)); trend_w, last_p, last_i = 1, hi_w, idx_w
-                elif lo_w <= last_p * 0.92:
+                elif lo_w <= last_p * (1 - zz):
                     pivots.append(("H", last_i, last_p)); trend_w, last_p, last_i = -1, lo_w, idx_w
             elif trend_w == 1:
                 if hi_w > last_p:
                     last_p, last_i = hi_w, idx_w
-                elif lo_w <= last_p * 0.92:
+                elif lo_w <= last_p * (1 - zz):
                     pivots.append(("H", last_i, last_p)); trend_w, last_p, last_i = -1, lo_w, idx_w
             else:
                 if lo_w < last_p:
                     last_p, last_i = lo_w, idx_w
-                elif hi_w >= last_p * 1.08:
+                elif hi_w >= last_p * (1 + zz):
                     pivots.append(("L", last_i, last_p)); trend_w, last_p, last_i = 1, hi_w, idx_w
 
         if len(pivots) >= 4:
             p0, p1, p2, p3 = pivots[-4], pivots[-3], pivots[-2], pivots[-1]
-            vol_ok = float(vs.iloc[-1]) > float(vs.iloc[-11:-1].mean()) * 1.2
-            # 🌊 第3浪主升突破：p1(0浪低) -> p2(1浪高) -> p3(2浪低，不破0浪低且回吐 38.2%~78.6%)，今日突破1浪高
+            # 🌊 第3浪主升突破（含 Fib 時間窗加分）
             if p1[0] == "L" and p2[0] == "H" and p3[0] == "L":
-                w1_len = p2[2] - p1[2]
-                ret2 = (p2[2] - p3[2]) / max(w1_len, 1e-6)
+                w1_len, t1 = p2[2] - p1[2], max(p2[1] - p1[1], 1)
+                ret2, t2 = (p2[2] - p3[2]) / max(w1_len, 1e-6), max(p3[1] - p2[1], 1)
+                fib_time_bonus = 10 if any(abs(t2 / t1 - r) <= 0.25 for r in (0.618, 1.0, 1.618)) else 0
                 if w1_len > 0 and p3[2] > p1[2] * 1.01 and 0.35 <= ret2 <= 0.80 \
                         and cp <= p2[2] * 1.005 and c > p2[2] and c > o and vol_ok:
-                    add("🌊第3浪主升", 50)
+                    tag_nm = f"🌊第3浪主升({lvl_tag})"
+                    if tag_nm not in tags:
+                        add(tag_nm, 50 + fib_time_bonus)
 
-            # 🌊 ABC修正C浪止跌：p0(起跌高) -> p1(A浪低) -> p2(B浪高) -> p3(C浪低)，C浪達A浪0.618~1.618倍後止跌收紅
+            # 🌊 ABC修正C浪止跌（含 Fib 時間對稱加分）
             if p0[0] == "H" and p1[0] == "L" and p2[0] == "H" and p3[0] == "L":
                 wa_len, wc_len = p0[2] - p1[2], p2[2] - p3[2]
+                ta, tc = max(p1[1] - p0[1], 1), max(p3[1] - p2[1], 1)
+                fib_time_bonus = 10 if any(abs(tc / ta - r) <= 0.25 for r in (0.618, 1.0, 1.618)) else 0
                 if wa_len > 0 and p2[2] < p0[2] and 0.60 <= (wc_len / wa_len) <= 1.65 \
                         and l >= p3[2] * 0.985 and c > o and c > cp:
-                    add("🌊C浪止跌", 45)
+                    tag_nm = f"🌊C浪止跌({lvl_tag})"
+                    if tag_nm not in tags:
+                        add(tag_nm, 45 + fib_time_bonus)
 
         if len(pivots) >= 5:
             p0, p1, p2, p3, p4 = pivots[-5], pivots[-4], pivots[-3], pivots[-2], pivots[-1]
-            # 🌊 第4浪低接：0(L)->1(H)->2(L)->3(H主升最長浪)->4(L回檔不破1浪高鐵律)，回測1浪高附近止跌翻紅
+            # 🌊 第4浪低接（0->1->2->3主升->4回測不破1浪高）
             if p0[0] == "L" and p1[0] == "H" and p2[0] == "L" and p3[0] == "H" and p4[0] == "L":
                 w1_len, w3_len = p1[2] - p0[2], p3[2] - p2[2]
                 if w1_len > 0 and w3_len >= w1_len * 1.1 and p4[2] >= p1[2] * 0.985 \
                         and abs(l - p1[2]) / p1[2] <= 0.04 and c > o and c > cp:
-                    add("🌊第4浪低接", 45)
-
+                    tag_nm = f"🌊第4浪低接({lvl_tag})"
+                    if tag_nm not in tags:
+                        add(tag_nm, 45)
     return tags, bonus
 
 
