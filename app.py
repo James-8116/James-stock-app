@@ -49,7 +49,9 @@ RULE_DEFAULTS = {
     "be_trigger": 0.065, "be_lock": 0.025, "take_profit": 0.12, "close_stop": 0.065,
     "disaster_stop": 0.105, "max_hold": 18, "fee": 0.00585, "a_shadow_live": 0.40,
     "a_shadow_bt": 0.45, "c_rsi": 30, "c_rsi_bear": 28, "c_bias": 0.10,
-    "min_vol": 1000, "min_price": 20, "cand_top": 12, "top_n": 5, "max_watchlist": 15
+    "min_vol": 1000, "min_price": 20, "cand_top": 12, "top_n": 5, "max_watchlist": 15,
+    "wave_short_days": 140, "wave_short_scale": 0.65,
+    "wave_long_days": 480, "wave_long_scale": 1.15
 }
 
 def load_rules(section):
@@ -302,13 +304,17 @@ def detect_patterns(df, strict=False):
         if gap_down_lvl and l > float(df["High"].iloc[-2]) * 1.003 and c > o and c >= gap_down_lvl:
             add("島狀反轉", 45)
 
-    # 3. 自適應多時間尺度艾略特波浪理論（ATR 動態轉折 ＋ 雙週期碎形 ＋ Fib 時間窗）
+    # 3. 自適應多時間尺度艾略特波浪理論（優先讀取看板側邊欄滑桿，其次 rules.json）
+    scales = st.session_state.get("wave_cfg") or (
+        (R["wave_short_days"], R["wave_short_scale"], "中短"),
+        (R["wave_long_days"], R["wave_long_scale"], "大浪"),
+    )
     atr_v = float(calc_atr(df, 14).iloc[-1]) if len(df) >= 15 else c * 0.025
     atr_pct = (atr_v / max(c, 1e-6)) if not pd.isna(atr_v) else 0.025
     base_zz = min(max(atr_pct * 3.2, 0.04), 0.14)  # 依個股波動自動調整 4% ~ 14%
     vol_ok = float(vs.iloc[-1]) > float(vs.iloc[-11:-1].mean()) * 1.2
 
-    for lookback, scale, lvl_tag in ((140, 0.65, "中短"), (480, 1.15, "大浪")):
+    for lookback, scale, lvl_tag in scales:
         if len(df) < lookback:
             continue
         zz = min(max(base_zz * scale, 0.035), 0.16)
