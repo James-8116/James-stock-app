@@ -621,7 +621,7 @@ def get_stocks(token, tech=True):
         return st.session_state[ck]
     smap, hdr = {}, {"User-Agent": "Mozilla/5.0"}
     for url, suf, kc, kn, ki in [(TWSE_OPENAPI_URL, ".TW", "公司代號", "公司簡稱", "產業別"),
-                                 (TPEX_OPENAPI_URL, ".TWO", "SecuritiesCompanyCode", "CompanyAbbreviation", "SecuritiesIndustryCode")]:
+                                 (TPEX_OPENAPI_URL, ".TWO", "公司代號", "公司簡稱", "產業別")]:
         try:
             r = requests.get(url, headers=hdr, timeout=10)
             if r.status_code == 200:
