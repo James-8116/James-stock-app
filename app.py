@@ -416,6 +416,7 @@ def render_chart(df, title):
 
     bx, by, bt, sx, sy, stxt = [], [], [], [], [], []
     off, gap_min = len(df) - lb, max(3, lb // 12)
+    holding = False
     for idx in range(lb):
         if off + idx < 60:
             continue
@@ -424,10 +425,12 @@ def render_chart(df, title):
         if int(st_dir_full.iloc[off + idx]) == 1 and int(st_dir_full.iloc[off + idx - 1]) == -1:
             b = ["🟢ST翻綠"] + b
         s = detect_sell(sl)
-        if b and (not bx or idx - ds.index(bx[-1]) >= gap_min):
+        if not holding and b and (not bx or idx - ds.index(bx[-1]) >= gap_min):
             bx.append(ds[idx]); by.append(float(sub["Low"].iloc[idx]) * 0.985); bt.append(" ".join(b))
-        if s and (not sx or idx - ds.index(sx[-1]) >= gap_min):
+            holding = True
+        elif holding and s and (not sx or idx - ds.index(sx[-1]) >= gap_min):
             sx.append(ds[idx]); sy.append(float(sub["High"].iloc[idx]) * 1.015); stxt.append(" ".join(s))
+            holding = False
     if bx:
         fig.add_trace(go.Scatter(x=bx, y=by, mode="markers+text", name="買點", text=bt, textposition="bottom center", textfont=dict(color="#DC2626", size=11), marker=dict(symbol="triangle-up", size=11, color="#EF4444")))
     if sx:
