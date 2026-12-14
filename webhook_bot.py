@@ -18,9 +18,13 @@ LINE_REPLY_URL = "https://api.line.me/v2/bot/message/reply"
 LINE_PUSH_URL = "https://api.line.me/v2/bot/message/push"
 
 # ================= 共用規則（rules.json）=================
-RULE_DEFAULTS = {"be_trigger": 0.045, "be_lock": 0.015, "take_profit": 0.12, "close_stop": 0.065, "disaster_stop": 0.105, "max_hold": 18, "fee": 0.00585,
-                 "a_shadow_live": 0.45, "a_shadow_bt": 0.45, "c_rsi": 30, "c_bias": 0.10, "max_watchlist": 15}
-
+RULE_DEFAULTS = {
+    "be_trigger": 0.045, "be_lock": 0.015, "take_profit": 0.12, "close_stop": 0.065,
+    "disaster_stop": 0.105, "max_hold": 18, "fee": 0.00585, "a_shadow_live": 0.45,
+    "a_shadow_bt": 0.45, "c_rsi": 30, "c_bias": 0.10, "max_watchlist": 15,
+    "wave_short_days": 140, "wave_short_scale": 0.65,
+    "wave_long_days": 480, "wave_long_scale": 1.15
+}
 
 def load_rules(section):
     """讀取同資料夾的 rules.json：common 為三支共用值、section 為本檔專屬覆寫；缺檔或欄位錯誤時用內建預設"""
@@ -265,52 +269,67 @@ def detect_chart_patterns(df):
         if gap_down_lvl and l > float(df["High"].iloc[-2]) * 1.003 and c > o and c >= gap_down_lvl:
             buy.append("島狀反轉")
 
-    # 3. 近 2 年艾略特波浪理論（ZigZag 轉折點偵測，過濾 8% 以下雜波）
-    if len(df) >= 180:
-        w_df = df.iloc[-480:-1]
-        pivots = []
-        trend_w, last_p, last_i = 0, float(w_df["Close"].iloc[0]), 0
-        for idx_w in range(1, len(w_df)):
-            hi_w, lo_w = float(w_df["High"].iloc[idx_w]), float(w_df["Low"].iloc[idx_w])
-            if trend_w == 0:
-                if hi_w >= last_p * 1.08:
-                    pivots.append(("L", last_i, last_p)); trend_w, last_p, last_i = 1, hi_w, idx_w
-                elif lo_w <= last_p * 0.92:
-                    pivots.append(("H", last_i, last_p)); trend_w, last_p, last_i = -1, lo_w, idx_w
-            elif trend_w == 1:
-                if hi_w > last_p:
-                    last_p, last_i = hi_w, idx_w
-                elif lo_w <= last_p * 0.92:
-                    pivots.append(("H", last_i, last_p)); trend_w, last_p, last_i = -1, lo_w, idx_w
-            else:
-                if lo_w < last_p:
-                    last_p, last_i = lo_w, idx_w
-                elif hi_w >= last_p * 1.08:
-                    pivots.append(("L", last_i, last_p)); trend_w, last_p, last_i = 1, hi_w, idx_w
+    # 3. 自適應多時間尺度艾略特波浪理論（讀取 rules.json 可調時間 + ATR 動態轉折）
+    if len(df) >= min(R["wave_short_days"], 80):
+        cs = df["Close"]
+        pc_s = cs.shift(1)
+        tr = pd.concat([df["High"] - df["Low"], (df["High"] - pc_s).abs(), (df["Low"] - pc_s).abs()], axis=1).max(axis=1)
+        atr_v = float(tr.rolling(14).mean().iloc[-1]) if len(df) >= 15 else c * 0.025
+        atr_pct = (atr_v / max(c, 1e-6)) if not pd.isna(atr_v) else 0.025
+        base_zz = min(max(atr_pct * 3.2, 0.04), 0.14)
+        vol_ok = float(vs.iloc[-1]) > float(vs.iloc[-11:-1].mean()) * 1.2
 
-        if len(pivots) >= 4:
-            p0, p1, p2, p3 = pivots[-4], pivots[-3], pivots[-2], pivots[-1]
-            vol_ok = float(vs.iloc[-1]) > float(vs.iloc[-11:-1].mean()) * 1.2
-            if p1[0] == "L" and p2[0] == "H" and p3[0] == "L":
-                w1_len = p2[2] - p1[2]
-                ret2 = (p2[2] - p3[2]) / max(w1_len, 1e-6)
-                if w1_len > 0 and p3[2] > p1[2] * 1.01 and 0.35 <= ret2 <= 0.80 \
-                        and cp <= p2[2] * 1.005 and c > p2[2] and c > o and vol_ok:
-                    buy.append("🌊第3浪主升")
+        scales = (
+            (R["wave_short_days"], R["wave_short_scale"], "中短"),
+            (R["wave_long_days"], R["wave_long_scale"], "大浪"),
+        )
+        for lookback, scale, lvl_tag in scales:
+            if len(df) < max(lookback // 2, 40):
+                continue
+            zz = max(base_zz * scale, 0.03)
+            w_df = df.iloc[-int(lookback):-1]
+            pivots = []
+            trend_w, last_p, last_i = 0, float(w_df["Close"].iloc[0]), 0
+            for idx_w in range(1, len(w_df)):
+                hi_w, lo_w = float(w_df["High"].iloc[idx_w]), float(w_df["Low"].iloc[idx_w])
+                if trend_w == 0:
+                    if hi_w >= last_p * (1 + zz):
+                        pivots.append(("L", last_i, last_p)); trend_w, last_p, last_i = 1, hi_w, idx_w
+                    elif lo_w <= last_p * (1 - zz):
+                        pivots.append(("H", last_i, last_p)); trend_w, last_p, last_i = -1, lo_w, idx_w
+                elif trend_w == 1:
+                    if hi_w > last_p:
+                        last_p, last_i = hi_w, idx_w
+                    elif lo_w <= last_p * (1 - zz):
+                        pivots.append(("H", last_i, last_p)); trend_w, last_p, last_i = -1, lo_w, idx_w
+                else:
+                    if lo_w < last_p:
+                        last_p, last_i = lo_w, idx_w
+                    elif hi_w >= last_p * (1 + zz):
+                        pivots.append(("L", last_i, last_p)); trend_w, last_p, last_i = 1, hi_w, idx_w
 
-            if p0[0] == "H" and p1[0] == "L" and p2[0] == "H" and p3[0] == "L":
-                wa_len, wc_len = p0[2] - p1[2], p2[2] - p3[2]
-                if wa_len > 0 and p2[2] < p0[2] and 0.60 <= (wc_len / wa_len) <= 1.65 \
-                        and l >= p3[2] * 0.985 and c > o and c > cp:
-                    buy.append("🌊C浪止跌")
+            if len(pivots) >= 4:
+                p0, p1, p2, p3 = pivots[-4], pivots[-3], pivots[-2], pivots[-1]
+                if p1[0] == "L" and p2[0] == "H" and p3[0] == "L":
+                    w1_len = p2[2] - p1[2]
+                    ret2 = (p2[2] - p3[2]) / max(w1_len, 1e-6)
+                    if w1_len > 0 and p3[2] > p1[2] * 1.01 and 0.35 <= ret2 <= 0.80 \
+                            and cp <= p2[2] * 1.005 and c > p2[2] and c > o and vol_ok:
+                        buy.append(f"🌊第3浪主升({lvl_tag})")
 
-        if len(pivots) >= 5:
-            p0, p1, p2, p3, p4 = pivots[-5], pivots[-4], pivots[-3], pivots[-2], pivots[-1]
-            if p0[0] == "L" and p1[0] == "H" and p2[0] == "L" and p3[0] == "H" and p4[0] == "L":
-                w1_len, w3_len = p1[2] - p0[2], p3[2] - p2[2]
-                if w1_len > 0 and w3_len >= w1_len * 1.1 and p4[2] >= p1[2] * 0.985 \
-                        and abs(l - p1[2]) / p1[2] <= 0.04 and c > o and c > cp:
-                    buy.append("🌊第4浪低接")
+                if p0[0] == "H" and p1[0] == "L" and p2[0] == "H" and p3[0] == "L":
+                    wa_len, wc_len = p0[2] - p1[2], p2[2] - p3[2]
+                    if wa_len > 0 and p2[2] < p0[2] and 0.60 <= (wc_len / wa_len) <= 1.65 \
+                            and l >= p3[2] * 0.985 and c > o and c > cp:
+                        buy.append(f"🌊C浪止跌({lvl_tag})")
+
+            if len(pivots) >= 5:
+                p0, p1, p2, p3, p4 = pivots[-5], pivots[-4], pivots[-3], pivots[-2], pivots[-1]
+                if p0[0] == "L" and p1[0] == "H" and p2[0] == "L" and p3[0] == "H" and p4[0] == "L":
+                    w1_len, w3_len = p1[2] - p0[2], p3[2] - p2[2]
+                    if w1_len > 0 and w3_len >= w1_len * 1.1 and p4[2] >= p1[2] * 0.985 \
+                            and abs(l - p1[2]) / p1[2] <= 0.04 and c > o and c > cp:
+                        buy.append(f"🌊第4浪低接({lvl_tag})")
 
     # 低檔反彈觸及 Fib 0.500 或 0.618 壓力區收黑（短線停利提示）
     ma60 = float(df["Close"].rolling(60).mean().iloc[-1])
