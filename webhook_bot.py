@@ -1,8 +1,8 @@
 import os, re, json, time, requests
 import yfinance as yf
 import pandas as pd
+import numpy as np
 from datetime import datetime, timedelta, timezone
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from flask import Flask, request
 
 app = Flask(__name__)
@@ -321,14 +321,25 @@ def detect_chart_patterns(df):
         if any(h >= lv * 0.992 and c <= lv * 1.015 for lv in (f5, f6)) and (c < cp or (h - o) >= abs(c - o) * 0.5):
             sell.append("反彈遇壓")
 
-    h1, h1i, h2, h2i = float(left["High"].max()), left["High"].idxmax(), float(right["High"].max()), right["High"].idxmax()
-    mid_m = win.loc[h1i:h2i]
-    if len(mid_m) >= 5 and h1 > 0:
-        m_neck = float(mid_m["Low"].min())
-        if abs(h1 - h2) / h1 <= 0.035 and (h1 - m_neck) / h1 >= 0.05 and cp >= m_neck and c < m_neck and c < o:
-            sell.append("M頭破頸線")
+    # M頭破頸線（支援左右峰高低差 ±6% 以內的標準與變形 M 頭）
+    if len(df) >= 35:
+        win_m = df.iloc[-35:]
+        hi_arr = win_m["High"].astype(float).values
+        lo_arr = win_m["Low"].astype(float).values
+        best_pair = None
+        for i in range(2, len(hi_arr) - 7):
+            if hi_arr[i] >= max(hi_arr[max(0, i - 2):i + 3]):
+                for j in range(i + 4, len(hi_arr) - 1):
+                    if hi_arr[j] >= max(hi_arr[max(0, j - 2):min(len(hi_arr), j + 3)]):
+                        p1, p2 = hi_arr[i], hi_arr[j]
+                        neck = float(np.min(lo_arr[i:j + 1]))
+                        if abs(p1 - p2) / max(p1, p2) <= 0.06 and min(p1, p2) >= neck * 1.035:
+                            best_pair = (p1, p2, neck)
+        if best_pair:
+            _, _, neck = best_pair
+            if c < neck * 0.995 and cp >= neck * 0.995 and "M頭破頸線" not in sell:
+                sell.append("M頭破頸線")
     return buy, sell
-
 
 # ================= 回測：三引擎共用一個引擎 =================
 def _backtest(df, min_len, start, entry, exit2, pre=None):
@@ -592,7 +603,7 @@ def analyze_single_stock_v6(stock_id, include_backtest=True, include_inst=True, 
         sell_advice = f"若持有，觸及月線 {ma20:.1f} 元可先分批落袋"
         stop_advice = f"收盤價跌破 {reb_stop:.1f} 元停損（防盤中下影線洗盤）"
 
-    return {
+    res = {
         "id": stock_id, "name": name, "inst_5d": inst_5d, "mode": mode, "short_tag": short_tag, "is_live": is_live,
         "close": curr_c, "pct": pct_chg, "rsi": rsi, "vol_ratio": vol_ratio, "box_range": box_range,
         "ma60_slope": ma60_slope, "ma60_bias": ma60_bias, "ma20_bias": ma20_bias, "break_lvl": prev_20d_high,
@@ -600,6 +611,8 @@ def analyze_single_stock_v6(stock_id, include_backtest=True, include_inst=True, 
         "c1": c1_trend, "c2": c2_box, "c3": c3_clean_k, "c4": c4_break, "bt_label": bt_label,
         "action_summary": action_summary, "buy_advice": buy_advice, "sell_advice": sell_advice, "stop_advice": stop_advice,
     }
+    _ANALYZE_CACHE[cache_key] = (time.time() + 30, res)
+    return res
 
 
 # ================= LINE Flex 卡片 =================
