@@ -539,7 +539,7 @@ def build_box(title, color, items):
     return BOX(rows, margin="md")
 
 
-def build_payload(twii, is_bear, bo, rb, lb):
+def build_payload(twii, is_bear, bo, rb, lb, session_tag="📊盤後總結"):
     now = datetime.now(TW_TZ).strftime("%Y/%m/%d %H:%M")
     t_txt = f"加權 {twii['close']:,.0f} ({twii['pct']:+.2f}%) ｜ 季線 {twii['ma60']:,.0f}" if twii else "大盤讀取中"
     env_txt = "🚨 空頭防守 (收緊RSI≤28＋法人買超)" if is_bear else "🟢 多頭順風 (SuperTrend＋型態三引擎)"
@@ -553,7 +553,7 @@ def build_payload(twii, is_bear, bo, rb, lb):
             body += [{"type": "separator", "margin": "md"}, build_box(f"{title} ({len(items)}檔)", col, items)]
     bubble = {
         "type": "bubble", "size": "mega",
-        "header": BOX([T("📊 台股 AI 三引擎選股訊號", "md", weight="bold", color="#FFFFFF"),
+         "header": BOX([T(f"📊 台股 AI 三引擎選股｜{session_tag} ({now})", "md", weight="bold", color="#FFFFFF"),
                        T(f"推播時間：{now}", "xs", color="#E2E8F0", margin="xs")],
                       backgroundColor="#991B1B" if is_bear else "#1E3A8A", paddingAll="14px"),
         "body": BOX(body),
@@ -753,13 +753,41 @@ def main():
             if hit:
                 g.append(hit)
     bo, rb, lb = pick_top(groups, is_bear)
+    tw_now = datetime.now(TW_TZ)
+    is_intraday = (tw_now.hour < 13) or (tw_now.hour == 13 and tw_now.minute <= 35)
+    session_tag = "⚡盤中快報" if is_intraday else "📊盤後總結"
+
+    # 同步寫入 GitHub daily_picks.json，讓網頁看板「匯入精選」隨時抓到最新名單
+    if GH_TOKEN and GH_REPO and (bo or rb or lb):
+        try:
+            url = f"{GH_API_BASE}{GH_REPO}/contents/daily_picks.json"
+            hdr = {"Authorization": f"token {GH_TOKEN}", "Accept": "application/vnd.github.v3+json"}
+            r_get = requests.get(url, headers=hdr, timeout=6)
+            sha = r_get.json().get("sha") if r_get.status_code == 200 else None
+            picks_data = {
+                "updated_at": tw_now.strftime("%Y-%m-%d %H:%M"),
+                "session": session_tag,
+                "A": [x["id"] for x in bo],
+                "B": [x["id"] for x in rb],
+                "C": [x["id"] for x in lb],
+                "all": list(dict.fromkeys([x["id"] for x in (bo + rb + lb)])),
+            }
+            payload = {
+                "message": f"Update daily_picks ({tw_now.strftime('%Y-%m-%d %H:%M')})",
+                "content": base64.b64encode(json.dumps(picks_data, ensure_ascii=False, indent=2).encode("utf-8")).decode("utf-8"),
+            }
+            if sha:
+                payload["sha"] = sha
+            requests.put(url, headers=hdr, json=payload, timeout=10)
+        except Exception as e:
+            print(f"同步 daily_picks.json 失敗: {e}")
+
     if not LINE_TOKEN or not LINE_USER_ID or not (bo or rb or lb):
         print("無符合條件之標的或未設定 LINE 環境變數")
         return
     resp = requests.post(LINE_PUSH_URL, headers={"Content-Type": "application/json", "Authorization": f"Bearer {LINE_TOKEN}"},
-                         json=build_payload(twii, is_bear, bo, rb, lb), timeout=15)
+                         json=build_payload(twii, is_bear, bo, rb, lb, session_tag), timeout=15)
     print("LINE Push Status:", resp.status_code, resp.text)
-
 
 if __name__ == "__main__":
     alert_main() if sys.argv[1:2] == ["alert"] else main()
