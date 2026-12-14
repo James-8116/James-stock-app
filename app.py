@@ -489,7 +489,56 @@ def render_chart(df, title):
     for r, nm, col in [(0.5, "Fib 0.500", "#8B5CF6"), (0.618, "Fib 0.618", "#EC4899"), (0.786, "防守 0.786", "#64748B")]:
         v = hw - sw * r
         fig.add_hline(y=v, line_dash="dash", line_color=col, line_width=1, annotation_text=f"{nm} ({v:.1f})", annotation_position="top left")
+    # 🌊 繪製自適應波浪理論轉折點折線（隨側邊欄滑桿即時更新）
+    w_scales = st.session_state.get("wave_cfg") or (
+        (R["wave_short_days"], R["wave_short_scale"], "中短"),
+        (R["wave_long_days"], R["wave_long_scale"], "大浪"),
+    )
+    atr_v = float(calc_atr(df, 14).iloc[-1]) if len(df) >= 15 else float(df["Close"].iloc[-1]) * 0.025
+    atr_pct = (atr_v / max(float(df["Close"].iloc[-1]), 1e-6)) if not pd.isna(atr_v) else 0.025
+    base_zz = min(max(atr_pct * 3.2, 0.04), 0.14)
+    view_start = d.index[0]
 
+    for lookback, scale, lvl_tag in w_scales:
+        if len(df) < max(lookback // 2, 40):
+            continue
+        zz = min(max(base_zz * scale, 0.035), 0.16)
+        w_df = df.iloc[-int(lookback):]
+        pivots = []
+        trend_w, last_p, last_i = 0, float(w_df["Close"].iloc[0]), 0
+        for idx_w in range(1, len(w_df)):
+            hi_w, lo_w = float(w_df["High"].iloc[idx_w]), float(w_df["Low"].iloc[idx_w])
+            if trend_w == 0:
+                if hi_w >= last_p * (1 + zz):
+                    pivots.append(("L", last_i, last_p)); trend_w, last_p, last_i = 1, hi_w, idx_w
+                elif lo_w <= last_p * (1 - zz):
+                    pivots.append(("H", last_i, last_p)); trend_w, last_p, last_i = -1, lo_w, idx_w
+            elif trend_w == 1:
+                if hi_w > last_p:
+                    last_p, last_i = hi_w, idx_w
+                elif lo_w <= last_p * (1 - zz):
+                    pivots.append(("H", last_i, last_p)); trend_w, last_p, last_i = -1, lo_w, idx_w
+            else:
+                if lo_w < last_p:
+                    last_p, last_i = lo_w, idx_w
+                elif hi_w >= last_p * (1 + zz):
+                    pivots.append(("L", last_i, last_p)); trend_w, last_p, last_i = 1, hi_w, idx_w
+        pivots.append(("H" if trend_w == 1 else "L", last_i, last_p))
+
+        vis_piv = [(w_df.index[i].strftime("%m/%d"), p, f"{t}{idx+1}") for idx, (t, i, p) in enumerate(pivots) if w_df.index[i] >= view_start]
+        if len(vis_piv) >= 2:
+            w_color = "#7C3AED" if lvl_tag == "中短" else "#D97706"
+            fig.add_trace(go.Scatter(
+                x=[x[0] for x in vis_piv],
+                y=[x[1] for x in vis_piv],
+                mode="lines+markers+text",
+                text=[x[2] for x in vis_piv],
+                textposition="top center",
+                textfont=dict(size=9, color=w_color),
+                line=dict(color=w_color, width=1.8, dash="dot"),
+                marker=dict(size=6, color=w_color),
+                name=f"🌊{lvl_tag}波浪",
+            ))
     latest_st, latest_dir = float(st_line_full.iloc[-1]), int(st_dir_full.iloc[-1])
     st_badge = f"🟢 ST多頭支撐: {latest_st:.1f}" if latest_dir == 1 else f"🔴 ST空頭壓力: {latest_st:.1f}"
     fig.update_layout(
