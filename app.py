@@ -547,8 +547,7 @@ def render_chart(df, title):
     fib_sw = max(fib_hi - fib_lo, 1e-6)
     for r, nm, col in [(0.5, "Fib 0.500", "#8B5CF6"), (0.618, "Fib 0.618", "#EC4899"), (0.786, "防守 0.786", "#64748B")]:
         v = fib_hi - fib_sw * r
-        fig.add_hline(y=v, line_dash="dash", line_color=col, line_width=1, annotation_text=f"{fib_tag}{nm} ({v:.1f})")
-
+        fig.add_hline(y=v, line_dash="dash", line_color=col, line_width=1, annotation_text=f"{fib_tag}{nm} ({v:.1f})", annotation_position="top left")
     latest_st, latest_dir = float(st_line_full.iloc[-1]), int(st_dir_full.iloc[-1])
     st_badge = f"🟢 ST多頭支撐: {latest_st:.1f}" if latest_dir == 1 else f"🔴 ST空頭壓力: {latest_st:.1f}"
     fig.update_layout(
