@@ -459,14 +459,23 @@ def _merge_live(df, rt):
     return df
 
 
-def analyze_single_stock_v6(stock_id, include_backtest=True, include_inst=True):
-    df = _load_df(stock_id)
-    if df.empty or len(df) < 125:
+_ANALYZE_CACHE = {}  # key: (stock_id, include_backtest, include_inst) -> (expire_ts, result)
+
+
+def analyze_single_stock_v6(stock_id, include_backtest=True, include_inst=True, prefetched_df=None, prefetched_rt=None):
+    cache_key = (stock_id, include_backtest, include_inst)
+    now_ts = time.time()
+    if prefetched_df is None and cache_key in _ANALYZE_CACHE and now_ts < _ANALYZE_CACHE[cache_key][0]:
+        return _ANALYZE_CACHE[cache_key][1]
+
+    df = prefetched_df if prefetched_df is not None else _load_df(stock_id)
+    if df is None or df.empty or len(df) < 125:
         return None
-    rt = fetch_realtime_quote(stock_id)
-    is_live = bool(rt and rt["price"])
+    rt = prefetched_rt if prefetched_rt is not None else fetch_realtime_quote(stock_id)
+    is_live = bool(rt and rt.get("price"))
     if is_live:
         df = _merge_live(df, rt)
+
 
     name = get_stock_name(stock_id)
     inst_5d = check_inst_buy_5d(stock_id) if include_inst else None
@@ -672,20 +681,65 @@ def build_stock_reply_card(s, in_watchlist=False):
     return {"type": "flex", "altText": f"{sid} {s['name']} 三引擎診斷報告", "contents": bubble}
 
 
+def _batch_realtime_quotes(stock_ids):
+    """一次向證交所 MIS 查詢多檔即時報價，避免逐檔建立連線被限流"""
+    hdr = {"User-Agent": "Mozilla/5.0"}
+    ok = lambda v: v not in (None, "-", "")
+    out = {}
+    try:
+        s = requests.Session()
+        s.get(MIS_BASE + "fibest.jsp", headers=hdr, timeout=3)
+        ex = "|".join(f"{m}_{sid}.tw" for sid in stock_ids for m in ("tse", "otc"))
+        r = s.get(MIS_BASE + f"api/getStockInfo.jsp?ex_ch={ex}&json=1&delay=0", headers=hdr, timeout=5).json()
+        for info in r.get("msgArray", []):
+            raw_p = info.get("z") if ok(info.get("z")) else info.get("pz")
+            if ok(raw_p) and float(raw_p) > 0:
+                g = lambda k: float(info[k]) if ok(info.get(k)) else None
+                d = str(info.get("d", ""))
+                out[str(info.get("c"))] = {
+                    "price": float(raw_p), "yesterday": g("y"), "open": g("o"), "high": g("h"), "low": g("l"),
+                    "volume": int(float(info["v"])) * 1000 if ok(info.get("v")) else None,
+                    "date": f"{d[:4]}-{d[4:6]}-{d[6:8]}" if len(d) == 8 else None,
+                }
+    except Exception as e:
+        print(f"批次即時報價略過: {e}")
+    return out
+
+
 def scan_watchlist(stock_ids):
-    """併發掃描多檔並依訊號優先度排序"""
+    """批次抓取日K與即時報價並依訊號優先度排序"""
     if not stock_ids:
         return []
     priority, results = {"BREAKOUT": 0, "LEFT_BUY": 1, "REBOUND": 2, "WAIT": 3}, []
     get_stock_name(stock_ids[0])
-    with ThreadPoolExecutor(max_workers=5) as ex:
-        fm = {ex.submit(analyze_single_stock_v6, sid, False, False): sid for sid in stock_ids}
-        for fut in as_completed(fm):
-            try:
-                if (res := fut.result()):
-                    results.append(res)
-            except Exception as e:
-                print(f"掃描 {fm[fut]} 失敗: {e}")
+    rt_map = _batch_realtime_quotes(stock_ids)
+
+    tickers = [f"{sid}.TW" for sid in stock_ids] + [f"{sid}.TWO" for sid in stock_ids]
+    df_map = {}
+    try:
+        raw = yf.download(tickers, period="2y", group_by="ticker", progress=False, threads=True, auto_adjust=True)
+        lvl0 = set(raw.columns.get_level_values(0)) if isinstance(raw.columns, pd.MultiIndex) else set()
+        for sid in stock_ids:
+            for suf in (".TW", ".TWO"):
+                tk = sid + suf
+                if tk in lvl0:
+                    d = raw[tk].dropna(subset=["Close", "Volume"])
+                    if len(d) >= 125:
+                        df_map[sid] = d
+                        break
+    except Exception as e:
+        print(f"批次下載日K失敗: {e}")
+
+    for sid in stock_ids:
+        try:
+            res = analyze_single_stock_v6(
+                sid, include_backtest=False, include_inst=False,
+                prefetched_df=df_map.get(sid), prefetched_rt=rt_map.get(sid, {})
+            )
+            if res:
+                results.append(res)
+        except Exception as e:
+            print(f"掃描 {sid} 失敗: {e}")
     results.sort(key=lambda r: (priority.get(r["mode"], 9), -r["pct"]))
     return results
 
