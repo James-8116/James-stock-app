@@ -54,9 +54,10 @@ import base64
 GH_TOKEN = "".join((os.environ.get("GITHUB_TOKEN") or "").split())
 GH_REPO = "".join((os.environ.get("GITHUB_REPO") or "").split())
 GH_API_BASE = "https://api.github." + "com/repos/"
-WATCHLIST_FILE = "user_watchlists.json"
+WATCHLIST_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "watchlist.json")
 USER_WATCHLISTS = {}
 _WL_SHA = None
+_WL_CACHE_TS = 0
 
 
 def now_tw():
@@ -68,8 +69,11 @@ def _gh_wl(method="get", **kw):
     return getattr(requests, method)(f"{GH_API_BASE}{GH_REPO}/contents/watchlist.json", headers=hdr, **kw)
 
 
-def load_watchlists():
-    global USER_WATCHLISTS, _WL_SHA
+def load_watchlists(force=False):
+    global USER_WATCHLISTS, _WL_SHA, _WL_CACHE_TS
+    now_ts = time.time()
+    if not force and "shared" in USER_WATCHLISTS and now_ts < _WL_CACHE_TS:
+        return
     if GH_TOKEN and GH_REPO:
         try:
             r = _gh_wl("get", timeout=6)
@@ -78,21 +82,26 @@ def load_watchlists():
                 _WL_SHA = data["sha"]
                 codes = json.loads(base64.b64decode(data["content"]).decode("utf-8"))
                 if isinstance(codes, list):
-                    USER_WATCHLISTS["shared"] = [str(c) for c in codes]
+                    USER_WATCHLISTS["shared"] = [str(c) for c in codes][:MAX_WL]
+                    _WL_CACHE_TS = now_ts + 30
                     return
         except Exception as e:
             print("讀取 GitHub 自選股失敗:", e)
     if os.path.exists(WATCHLIST_FILE):
         try:
             with open(WATCHLIST_FILE, "r", encoding="utf-8") as f:
-                USER_WATCHLISTS = json.load(f)
+                raw = json.load(f)
+            codes = raw if isinstance(raw, list) else raw.get("shared", [])
+            USER_WATCHLISTS["shared"] = [str(c) for c in codes][:MAX_WL]
+            _WL_CACHE_TS = now_ts + 30
         except Exception:
             USER_WATCHLISTS = {}
 
 
 def save_watchlists():
-    global _WL_SHA
-    shared_codes = USER_WATCHLISTS.get("shared", list(BASE_WATCHLIST))
+    global _WL_SHA, _WL_CACHE_TS
+    shared_codes = USER_WATCHLISTS.get("shared", list(BASE_WATCHLIST))[:MAX_WL]
+    USER_WATCHLISTS["shared"] = shared_codes
     if GH_TOKEN and GH_REPO:
         try:
             if not _WL_SHA:
@@ -112,15 +121,16 @@ def save_watchlists():
             print("同步 GitHub 自選股失敗:", e)
     try:
         with open(WATCHLIST_FILE, "w", encoding="utf-8") as f:
-            json.dump(USER_WATCHLISTS, f, ensure_ascii=False, indent=2)
+            json.dump(shared_codes, f, ensure_ascii=False, indent=2)
     except Exception as e:
         print("儲存本機自選股失敗:", e)
+    _WL_CACHE_TS = time.time() + 30
 
 
 def get_user_watchlist(user_id):
     load_watchlists()
     if "shared" not in USER_WATCHLISTS:
-        USER_WATCHLISTS["shared"] = list(BASE_WATCHLIST)
+        USER_WATCHLISTS["shared"] = list(BASE_WATCHLIST)[:MAX_WL]
         save_watchlists()
     return USER_WATCHLISTS["shared"]
 
