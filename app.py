@@ -486,10 +486,7 @@ def render_chart(df, title):
         fig.add_trace(go.Scatter(x=bx, y=by, mode="markers+text", name="買點", text=bt, textposition="bottom center", textfont=dict(color="#DC2626", size=11), marker=dict(symbol="triangle-up", size=11, color="#EF4444")))
     if sx:
         fig.add_trace(go.Scatter(x=sx, y=sy, mode="markers+text", name="賣點", text=stxt, textposition="top center", textfont=dict(color="#15803D", size=11), marker=dict(symbol="triangle-down", size=11, color="#16A34A")))
-    for r, nm, col in [(0.5, "Fib 0.500", "#8B5CF6"), (0.618, "Fib 0.618", "#EC4899"), (0.786, "防守 0.786", "#64748B")]:
-        v = hw - sw * r
-        fig.add_hline(y=v, line_dash="dash", line_color=col, line_width=1, annotation_text=f"{nm} ({v:.1f})", annotation_position="top left")
-    # 🌊 繪製自適應波浪理論轉折點折線（隨側邊欄滑桿即時更新）
+    # 🌊 先計算自適應波浪高低點（供下方 Fib 水平線與波浪折線共用）
     w_scales = st.session_state.get("wave_cfg") or (
         (R["wave_short_days"], R["wave_short_scale"], "中短"),
         (R["wave_long_days"], R["wave_long_scale"], "大浪"),
@@ -498,6 +495,7 @@ def render_chart(df, title):
     atr_pct = (atr_v / max(float(df["Close"].iloc[-1]), 1e-6)) if not pd.isna(atr_v) else 0.025
     base_zz = min(max(atr_pct * 3.2, 0.04), 0.14)
     view_start = df.index[-lb]
+    fib_hi, fib_lo, fib_tag = hw, lw, ""  # 預設用畫面高低點，若有抓到波浪轉折則自動覆蓋
 
     for lookback, scale, lvl_tag in w_scales:
         if len(df) < max(lookback // 2, 40):
@@ -525,6 +523,12 @@ def render_chart(df, title):
                     pivots.append(("L", last_i, last_p)); trend_w, last_p, last_i = 1, hi_w, idx_w
         pivots.append(("H" if trend_w == 1 else "L", last_i, last_p))
 
+        # 以波浪最後一組高低點重算 Fib（優先取大浪，若無則取中短浪）
+        if len(pivots) >= 2:
+            p_prev, p_last = pivots[-2][2], pivots[-1][2]
+            fib_hi, fib_lo = max(p_prev, p_last), min(p_prev, p_last)
+            fib_tag = f"[{lvl_tag}] "
+
         vis_piv = [(w_df.index[i].strftime("%m/%d"), p, f"{t}{idx+1}") for idx, (t, i, p) in enumerate(pivots) if w_df.index[i] >= view_start]
         if len(vis_piv) >= 2:
             w_color = "#7C3AED" if lvl_tag == "中短" else "#D97706"
@@ -539,6 +543,12 @@ def render_chart(df, title):
                 marker=dict(size=6, color=w_color),
                 name=f"🌊{lvl_tag}波浪",
             ))
+    # 依波浪最新波段高低點重算 Fib 0.500 / 0.618 / 0.786
+    fib_sw = max(fib_hi - fib_lo, 1e-6)
+    for r, nm, col in [(0.5, "Fib 0.500", "#8B5CF6"), (0.618, "Fib 0.618", "#EC4899"), (0.786, "防守 0.786", "#64748B")]:
+        v = fib_hi - fib_sw * r
+        fig.add_hline(y=v, line_dash="dash", line_color=col, line_width=1, annotation_text=f"{fib_tag}{nm} ({v:.1f})")
+
     latest_st, latest_dir = float(st_line_full.iloc[-1]), int(st_dir_full.iloc[-1])
     st_badge = f"🟢 ST多頭支撐: {latest_st:.1f}" if latest_dir == 1 else f"🔴 ST空頭壓力: {latest_st:.1f}"
     fig.update_layout(
