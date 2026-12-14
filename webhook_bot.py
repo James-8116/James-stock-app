@@ -238,7 +238,7 @@ def detect_chart_patterns(df):
             buy.append("看漲旗型")
     # 1. 一陽穿三線（5/10/20日線糾結後長紅帶量突破）
     if len(df) >= 20:
-        ma5_v, ma10_v, ma20_v = float(cs.rolling(5).mean().iloc[-1]), float(cs.rolling(10).mean().iloc[-1]), float(cs.rolling(20).mean().iloc[-1])
+        ma5_v, ma10_v, ma20_v = float(df["Close"].rolling(5).mean().iloc[-1]), float(df["Close"].rolling(10).mean().iloc[-1]), float(df["Close"].rolling(20).mean().iloc[-1])
         ma_max, ma_min = max(ma5_v, ma10_v, ma20_v), min(ma5_v, ma10_v, ma20_v)
         if ma_min > 0 and (ma_max - ma_min) / ma_min <= 0.025 and o <= ma_min * 1.005 and c > ma_max and pct >= 3.0 \
                 and float(vs.iloc[-1]) > float(vs.iloc[-6:-1].mean()) * 1.3:
