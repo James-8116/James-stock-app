@@ -533,7 +533,7 @@ def render_chart(df, title):
                 y=[x[1] for x in vis_piv],
                 mode="lines+markers+text",
                 text=[x[2] for x in vis_piv],
-                textposition="top center",
+                textposition=["top center" if x[2].startswith("H") else "bottom center" for x in vis_piv],
                 textfont=dict(size=9, color=w_color),
                 line=dict(color=w_color, width=1.8, dash="dot"),
                 marker=dict(size=6, color=w_color),
