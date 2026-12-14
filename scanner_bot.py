@@ -1,40 +1,27 @@
-import os, sys, time, json, base64, requests
-from concurrent.futures import ThreadPoolExecutor
+import os, re, json, time, requests
 import yfinance as yf
 import pandas as pd
 import numpy as np
-from datetime import datetime, timedelta, timezone, time as dtime
+from datetime import datetime, timedelta, timezone
+from flask import Flask, request
 
+app = Flask(__name__)
 
-def _env(*names):
-    return "".join(str(next((os.environ.get(n) for n in names if os.environ.get(n)), "")).split())
-
-
-FINMIND_TOKEN = _env("FINMIND_TOKEN")
-LINE_TOKEN = _env("LINE_CHANNEL_ACCESS_TOKEN", "LINE_TOKEN", "LINE_ACCESS_TOKEN")
-LINE_USER_ID = _env("LINE_USER_ID", "USER_ID")
-APP_URL = os.environ.get("STREAMLIT_APP_URL", "https://james-stockapp." + "streamlit.app")
-GH_TOKEN = _env("GITHUB_TOKEN", "GH_TOKEN")
-GH_REPO = _env("GITHUB_REPO", "GH_REPO")
-GH_API_BASE = "https://api.github." + "com/repos/"
-
-# 網址刻意拆開相加（避免貼上時被自動轉成超連結而損壞）
-FINMIND_URL = "https://api.finmindtrade." + "com/api/v4/data"
-TWSE_OPENAPI_URL = "https://openapi.twse." + "com.tw/v1/opendata/t187ap03_L"
-TPEX_OPENAPI_URL = "https://www.tpex." + "org.tw/openapi/v1/mopsfin_t187ap03_O"
-LINE_PUSH_URL = "https://api.line." + "me/v2/bot/message/push"
-
-TW_TZ = timezone(timedelta(hours=8))
-TECH_IND = {"半導體業", "電腦及週邊設備業", "電子零組件業", "光電業", "通信網路業", "電子通路業", "資訊服務業", "其他電子業"}
-TECH_CODES = {"24", "25", "26", "27", "28", "29", "30", "31"}
-HDR = {"User-Agent": "Mozilla/5.0"}
-
+# ================= 環境變數與自選股設定 =================
+LINE_TOKEN = "".join((os.environ.get("LINE_TOKEN") or "").split())
+FINMIND_TOKEN = "".join((os.environ.get("FINMIND_TOKEN") or "").split())
+FINMIND_URL = "https://api.finmindtrade.com/api/v4/data"
+TWSE_STOCK_URL = "https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL"
+TPEX_STOCK_URL = "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_quotes"
+MIS_BASE = "https://mis.twse.com.tw/stock/"
+LINE_REPLY_URL = "https://api.line.me/v2/bot/message/reply"
+LINE_PUSH_URL = "https://api.line.me/v2/bot/message/push"
 
 # ================= 共用規則（rules.json）=================
 RULE_DEFAULTS = {
-    "be_trigger": 0.065, "be_lock": 0.025, "close_stop": 0.065, "a_shadow_live": 0.40,
-    "c_rsi": 30, "c_rsi_bear": 28, "c_bias": 0.10, "min_vol": 1000, "min_price": 20,
-    "cand_top": 12, "top_n": 5, "alert_min_elapsed": 30,
+    "be_trigger": 0.045, "be_lock": 0.015, "take_profit": 0.12, "close_stop": 0.065,
+    "disaster_stop": 0.105, "max_hold": 18, "fee": 0.00585, "a_shadow_live": 0.45,
+    "a_shadow_bt": 0.45, "c_rsi": 30, "c_bias": 0.10, "max_watchlist": 15,
     "wave_short_days": 140, "wave_short_scale": 0.65,
     "wave_long_days": 480, "wave_long_scale": 1.15
 }
@@ -56,63 +43,178 @@ def load_rules(section):
     return rules
 
 
-R = load_rules("scanner")
+R = load_rules("webhook")
 _m = lambda p: round(1 + p, 6)  # 百分比 → 倍率（0.065 → 1.065；負數為下跌倍率）
-STOP_M, LOCK_M = _m(-R["close_stop"]), _m(R["be_lock"])
-STOP_TXT, LOCK_TXT = f"-{R['close_stop'] * 100:.1f}%", f"漲{R['be_trigger'] * 100:.1f}%鎖利"
+MAX_WL, FEE = R["max_watchlist"], R["fee"]
+BE_M, LOCK_M, TP_M = _m(R["be_trigger"]), _m(R["be_lock"]), _m(R["take_profit"])
+STOP_M, DIS_M = _m(-R["close_stop"]), _m(-R["disaster_stop"])
+BE_PCT, STOP_PCT, DIS_PCT = f"{R['be_trigger'] * 100:.1f}", f"{R['close_stop'] * 100:.1f}", f"{R['disaster_stop'] * 100:.1f}"
+
+DEFAULT_WATCHLIST = ["2330", "2317", "2454", "2303", "2382", "3231", "2603", "2881", "2882", "3017"]
+BASE_WATCHLIST = [s.strip() for s in re.split(r"[,，\s]+", os.environ.get("WATCHLIST", "").strip()) if re.fullmatch(r"\d{4}", s.strip())] or DEFAULT_WATCHLIST
+
+import base64
+
+GH_TOKEN = "".join((os.environ.get("GITHUB_TOKEN") or "").split())
+GH_REPO = "".join((os.environ.get("GITHUB_REPO") or "").split())
+GH_API_BASE = "https://api.github." + "com/repos/"
+WATCHLIST_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "watchlist.json")
+USER_WATCHLISTS = {}
+_WL_SHA = None
+_WL_CACHE_TS = 0
 
 
-# ================= 技術指標 =================
-def calc_rsi(s, p=14):
-    d = s.diff()
-    g = d.clip(lower=0).ewm(alpha=1 / p, min_periods=p, adjust=False).mean()
-    l = (-d.clip(upper=0)).ewm(alpha=1 / p, min_periods=p, adjust=False).mean()
+def now_tw():
+    return datetime.now(timezone.utc) + timedelta(hours=8)
+
+
+def _gh_wl(method="get", **kw):
+    hdr = {"Authorization": f"token {GH_TOKEN}", "Accept": "application/vnd.github.v3+json"}
+    return getattr(requests, method)(f"{GH_API_BASE}{GH_REPO}/contents/watchlist.json", headers=hdr, **kw)
+
+
+def load_watchlists(force=False):
+    global USER_WATCHLISTS, _WL_SHA, _WL_CACHE_TS
+    now_ts = time.time()
+    if not force and "shared" in USER_WATCHLISTS and now_ts < _WL_CACHE_TS:
+        return
+    if GH_TOKEN and GH_REPO:
+        try:
+            r = _gh_wl("get", timeout=6)
+            if r.status_code == 200:
+                data = r.json()
+                _WL_SHA = data["sha"]
+                codes = json.loads(base64.b64decode(data["content"]).decode("utf-8"))
+                if isinstance(codes, list):
+                    USER_WATCHLISTS["shared"] = [str(c) for c in codes][:MAX_WL]
+                    _WL_CACHE_TS = now_ts + 30
+                    return
+        except Exception as e:
+            print("讀取 GitHub 自選股失敗:", e)
+    if os.path.exists(WATCHLIST_FILE):
+        try:
+            with open(WATCHLIST_FILE, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+            codes = raw if isinstance(raw, list) else raw.get("shared", [])
+            USER_WATCHLISTS["shared"] = [str(c) for c in codes][:MAX_WL]
+            _WL_CACHE_TS = now_ts + 30
+        except Exception:
+            USER_WATCHLISTS = {}
+
+
+def save_watchlists():
+    global _WL_SHA, _WL_CACHE_TS
+    shared_codes = USER_WATCHLISTS.get("shared", list(BASE_WATCHLIST))[:MAX_WL]
+    USER_WATCHLISTS["shared"] = shared_codes
+    if GH_TOKEN and GH_REPO:
+        try:
+            if not _WL_SHA:
+                r_get = _gh_wl("get", timeout=5)
+                if r_get.status_code == 200:
+                    _WL_SHA = r_get.json().get("sha")
+            payload = {
+                "message": "Sync watchlist from LINE",
+                "content": base64.b64encode(json.dumps(shared_codes, ensure_ascii=False).encode("utf-8")).decode("utf-8"),
+            }
+            if _WL_SHA:
+                payload["sha"] = _WL_SHA
+            r_put = _gh_wl("put", json=payload, timeout=8)
+            if r_put.status_code in (200, 201):
+                _WL_SHA = r_put.json()["content"]["sha"]
+        except Exception as e:
+            print("同步 GitHub 自選股失敗:", e)
+    try:
+        with open(WATCHLIST_FILE, "w", encoding="utf-8") as f:
+            json.dump(shared_codes, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        print("儲存本機自選股失敗:", e)
+    _WL_CACHE_TS = time.time() + 30
+
+
+def get_user_watchlist(user_id):
+    load_watchlists()
+    if "shared" not in USER_WATCHLISTS:
+        USER_WATCHLISTS["shared"] = list(BASE_WATCHLIST)[:MAX_WL]
+        save_watchlists()
+    return USER_WATCHLISTS["shared"]
+
+
+load_watchlists()
+
+STOCK_NAME_CACHE, CACHE_EXPIRE_TS = {}, 0
+
+
+def get_stock_name(stock_id):
+    global STOCK_NAME_CACHE, CACHE_EXPIRE_TS
+    now_ts = time.time()
+    if not STOCK_NAME_CACHE or now_ts > CACHE_EXPIRE_TS:
+        temp = {}
+        for url, kc, kn in ((TWSE_STOCK_URL, "Code", "Name"), (TPEX_STOCK_URL, "公司代號", "公司名稱")):
+            try:
+                for r in requests.get(url, timeout=10).json():
+                    sid, sname = str(r.get(kc, "")).strip(), str(r.get(kn, "")).strip()
+                    if sid and sname:
+                        temp[sid] = sname
+            except Exception:
+                pass
+        if temp:
+            STOCK_NAME_CACHE, CACHE_EXPIRE_TS = temp, now_ts + 43200
+    if stock_id not in STOCK_NAME_CACHE:
+        try:
+            s = requests.Session()
+            s.get(MIS_BASE + "fibest.jsp", headers={"User-Agent": "Mozilla/5.0"}, timeout=3)
+            r = s.get(MIS_BASE + f"api/getStockInfo.jsp?ex_ch=tse_{stock_id}.tw|otc_{stock_id}.tw&json=1&delay=0", headers={"User-Agent": "Mozilla/5.0"}, timeout=3).json()
+            for info in r.get("msgArray", []):
+                if str(info.get("c", "")).strip() == stock_id and info.get("n"):
+                    STOCK_NAME_CACHE[stock_id] = str(info["n"]).strip()
+                    break
+        except Exception:
+            pass
+    return STOCK_NAME_CACHE.get(stock_id, stock_id)
+
+def fetch_realtime_quote(stock_id):
+    """證交所/櫃買盤中即時報價 (MIS API)，失敗時安全回傳 None"""
+    hdr = {"User-Agent": "Mozilla/5.0"}
+    ok = lambda v: v not in (None, "-", "")
+    try:
+        s = requests.Session()
+        s.get(MIS_BASE + "fibest.jsp", headers=hdr, timeout=3)
+        r = s.get(MIS_BASE + f"api/getStockInfo.jsp?ex_ch=tse_{stock_id}.tw|otc_{stock_id}.tw&json=1&delay=0", headers=hdr, timeout=3).json()
+        for info in r.get("msgArray", []):
+            raw_p = info.get("z") if ok(info.get("z")) else info.get("pz")
+            if ok(raw_p) and float(raw_p) > 0:
+                g = lambda k: float(info[k]) if ok(info.get(k)) else None
+                d = str(info.get("d", ""))
+                return {"price": float(raw_p), "yesterday": g("y"), "open": g("o"), "high": g("h"), "low": g("l"),
+                        "volume": int(float(info["v"])) * 1000 if ok(info.get("v")) else None,
+                        "date": f"{d[:4]}-{d[4:6]}-{d[6:8]}" if len(d) == 8 else None}
+    except Exception as e:
+        print(f"即時報價略過 ({stock_id}): {e}")
+    return None
+
+
+def check_inst_buy_5d(stock_id):
+    if not FINMIND_TOKEN:
+        return None
+    params = {"dataset": "TaiwanStockInstitutionalInvestorsBuySell", "data_id": stock_id,
+              "start_date": (datetime.now() - timedelta(days=15)).strftime("%Y-%m-%d"), "token": FINMIND_TOKEN}
+    try:
+        res = requests.get(FINMIND_URL, params=params, timeout=10).json()
+        if res.get("msg") == "success" and res.get("data"):
+            df = pd.DataFrame(res["data"])
+            df["net"] = df["buy"] - df["sell"]
+            recent = sorted(df["date"].unique())[-5:]
+            return int(round(df[df["date"].isin(recent)]["net"].sum() / 1000))
+    except Exception:
+        pass
+    return None
+
+
+def calculate_rsi(series, period=14):
+    d = series.diff()
+    g = d.clip(lower=0).ewm(alpha=1 / period, min_periods=period, adjust=False).mean()
+    l = (-d.clip(upper=0)).ewm(alpha=1 / period, min_periods=period, adjust=False).mean()
     return 100 - (100 / (1 + g / l))
-
-
-def _true_range(df):
-    pc = df["Close"].shift(1)
-    return pd.concat([df["High"] - df["Low"], (df["High"] - pc).abs(), (df["Low"] - pc).abs()], axis=1).max(axis=1)
-
-
-def calc_atr(df, p=14):
-    return _true_range(df).rolling(p).mean()
-
-
-def calc_supertrend(df, period=10, multiplier=3.0):
-    """SuperTrend：回傳 (指標線, 方向)；方向 1=多頭（線在下方）、-1=空頭"""
-    high, low, close, n = df["High"].values, df["Low"].values, df["Close"].values, len(df)
-    atr = _true_range(df).ewm(alpha=1 / period, min_periods=period, adjust=False).mean().values
-    hl2 = (high + low) / 2.0
-    basic_ub, basic_lb = hl2 + multiplier * atr, hl2 - multiplier * atr
-    fub, flb = np.copy(basic_ub), np.copy(basic_lb)
-    st_dir, st_line = np.ones(n, dtype=int), np.full(n, np.nan)
-    for i in range(1, n):
-        if np.isnan(atr[i]):
-            continue
-        if np.isnan(fub[i - 1]):
-            st_dir[i] = 1 if close[i] > fub[i] else -1
-        else:
-            fub[i] = basic_ub[i] if (basic_ub[i] < fub[i - 1] or close[i - 1] > fub[i - 1]) else fub[i - 1]
-            flb[i] = basic_lb[i] if (basic_lb[i] > flb[i - 1] or close[i - 1] < flb[i - 1]) else flb[i - 1]
-            if st_dir[i - 1] == -1 and close[i] > fub[i - 1]:
-                st_dir[i] = 1
-            elif st_dir[i - 1] == 1 and close[i] < flb[i - 1]:
-                st_dir[i] = -1
-            else:
-                st_dir[i] = st_dir[i - 1]
-        st_line[i] = flb[i] if st_dir[i] == 1 else fub[i]
-    return pd.Series(st_line, index=df.index), pd.Series(st_dir, index=df.index)
-
-
-def _swings(df, kind):
-    """近 34 根分左右兩半，取兩個低點(W)或高點(M)與其間區間"""
-    win = df.iloc[-35:-1]
-    col = "Low" if kind == "W" else "High"
-    a, b = win.iloc[:17][col], win.iloc[17:][col]
-    if kind == "W":
-        return float(a.min()), float(b.min()), win.loc[a.idxmin():b.idxmin()]
-    return float(a.max()), float(b.max()), win.loc[a.idxmax():b.idxmax()]
 
 
 def _zigzag(w_df, zz):
@@ -140,94 +242,46 @@ def _zigzag(w_df, zz):
     return pivots, trend_w, last_p, last_i
 
 
-def detect_patterns(df, strict=False):
-    """底部反轉、K線組合與中繼型態（含 W底突破、看漲旗型）→ (標籤, 加分)；strict=True 為看板自選股用，會先過濾位階不佳者"""
+def detect_chart_patterns(df):
+    """買點型態（破底翻、多頭吞噬、W底突破、看漲旗型）與做頭避雷（M頭破頸線）"""
+    buy, sell = [], []
     if len(df) < 35:
-        return [], 0
+        return buy, sell
     o, h, l, c = [float(df[k].iloc[-1]) for k in ("Open", "High", "Low", "Close")]
-    op, cp, lp = [float(df[k].iloc[-2]) for k in ("Open", "Close", "Low")]
+    op, cp = float(df["Open"].iloc[-2]), float(df["Close"].iloc[-2])
     lp5 = float(df["Low"].iloc[-6:-1].min())
     body, l_shd, u_shd = abs(c - o), min(c, o) - l, h - max(c, o)
     pct = (c - cp) / cp * 100 if cp > 0 else 0.0
-    cs, vs = df["Close"], df["Volume"]
-
-    ma240 = float(cs.rolling(240).mean().iloc[-1]) if len(df) >= 240 else None
-    has_240 = ma240 is not None and not pd.isna(ma240)
-    below_240 = has_240 and l < ma240 * 0.985 and c > o and l >= lp * 0.995
-    reclaim_240 = has_240 and float(df["Low"].iloc[-3:].min()) < ma240 and c > ma240 * 1.005 and c > o
-
-    base_bo, deep_bot = False, below_240
-    if len(df) >= 60:
-        ma20, ma60 = float(cs.rolling(20).mean().iloc[-1]), float(cs.rolling(60).mean().iloc[-1])
-        rsi = float(calc_rsi(cs, 14).iloc[-1])
-        base_bo = float(cs.iloc[-6:-1].min()) < ma60 and c > ma20 and c > ma60 and ((c > o and pct >= 3.0) or pct >= 4.0) and rsi <= 76.0
-        if not has_240 and c < ma60 * 0.84 and (rsi <= 34.0 or (c - ma20) / ma20 <= -0.09) and c > cp and l >= lp * 0.985:
-            deep_bot = True
-        if strict:
-            b20, b60 = (c - ma20) / ma20, (c - ma60) / ma60
-            s60 = df.iloc[-60:]
-            fib786 = float(s60["High"].max()) - float(s60["High"].max() - s60["Low"].min()) * 0.786
-            if c < ma60:
-                if not ((rsi <= 35.0 or b20 <= -0.085) and (deep_bot or reclaim_240 or abs(l - fib786) / fib786 <= 0.025)):
-                    return [], 0
-            elif not base_bo and (c < ma20 * 0.99 or rsi > 66.0 or b60 > 0.10):
-                return [], 0
-
-    tags, bonus = [], 0
-
-    def add(tag, pts):
-        nonlocal bonus
-        tags.append(tag)
-        bonus += pts
+    vs = df["Volume"]
 
     is_ham = l_shd >= max(body, c * 0.003) * 1.5 and u_shd <= l_shd * 0.4
     if l < lp5 and c > lp5 and (c >= o or is_ham):
-        add("🔨破底翻", 35)
-    elif is_ham:
-        add("🔨鎚子止跌", 25)
+        buy.append("破底翻")
+    if cp < op and c > o and o <= cp * 1.003 and c >= op:
+        buy.append("多頭吞噬")
 
-    is_eng = cp < op and c > o and o <= cp * 1.003 and c >= op
-    if is_eng:
-        add("🔥多頭吞噬", 35)
-
-    op2, cp2 = float(df["Open"].iloc[-3]), float(df["Close"].iloc[-3])
-    is_ms = (op2 - cp2 > cp2 * 0.015) and (abs(cp - op) <= (op2 - cp2) * 0.45) and c > o and c >= (op2 + cp2) / 2.0
-    if is_ms and not is_eng:
-        add("🌟晨星反轉", 35)
-    if base_bo:
-        add("🚀築底突破", 40)
-    if ((cp < op and c > o and c >= cp + (op - cp) * 0.5 and pct >= 2.5) or (c > o and pct >= 3.5 and u_shd <= body * 0.35) or reclaim_240) \
-            and not (is_eng or is_ms or base_bo):
-        add("⚡長紅反攻", 30)
-    if not tags and deep_bot:
-        add("🧲底部止跌", 30)
-
-    sub12 = df.iloc[-13:-1]
-    if len(sub12) >= 10:
-        hmax, hmin = float(sub12["High"].max()), float(sub12["High"].rolling(4).max().dropna().min())
-        if hmax > 0 and (hmax - hmin) / hmax <= 0.025 and float(sub12["Low"].iloc[6:].min()) > float(sub12["Low"].iloc[:6].min()) * 1.012 and c >= hmax * 0.995:
-            add("📐上升三角", 30)
-
-    l1, l2, mid = _swings(df, "W")
+    win = df.iloc[-35:-1]
+    left, right = win.iloc[:17], win.iloc[17:]
+    l1, l1i, l2, l2i = float(left["Low"].min()), left["Low"].idxmin(), float(right["Low"].min()), right["Low"].idxmin()
+    mid = win.loc[l1i:l2i]
     if len(mid) >= 5 and l1 > 0:
-        neck = float(mid["High"].max())
-        if l2 >= l1 * 0.985 and (neck - l1) / l1 >= 0.045 and cp <= neck * 1.005 and c > neck and c > o and float(vs.iloc[-1]) > float(vs.iloc[-11:-1].mean()) * 1.15:
-            add("🇼W底突破", 45)
+        neck, v10 = float(mid["High"].max()), float(vs.iloc[-11:-1].mean())
+        if l2 >= l1 * 0.985 and (neck - l1) / l1 >= 0.045 and cp <= neck * 1.005 and c > neck and c > o and float(vs.iloc[-1]) > v10 * 1.15:
+            buy.append("W底突破")
 
     pole_low, pole_high, flag = float(df["Low"].iloc[-24:-10].min()), float(df["High"].iloc[-16:-6].max()), df.iloc[-8:-1]
     if pole_low > 0 and (pole_high - pole_low) / pole_low >= 0.14 and len(flag) >= 6:
         fh1, fh2 = float(flag["High"].iloc[:3].max()), float(flag["High"].iloc[-3:].max())
         fl1, fl2 = float(flag["Low"].iloc[:3].min()), float(flag["Low"].iloc[-3:].min())
-        if fh2 < fh1 and fl2 <= fl1 and fl2 > pole_low + (pole_high - pole_low) * 0.45 \
-                and float(flag["Volume"].mean()) < float(vs.iloc[-20:-8].mean()) * 0.85 and c > fh2 and c > o and pct >= 2.0:
-            add("🚩看漲旗型", 40)
+        if fh2 < fh1 and fl2 <= fl1 and fl2 > pole_low + (pole_high - pole_low) * 0.45 and float(flag["Volume"].mean()) < float(vs.iloc[-20:-8].mean()) * 0.85 and c > fh2 and c > o and pct >= 2.0:
+            buy.append("看漲旗型")
     # 1. 一陽穿三線（5/10/20日線糾結後長紅帶量突破）
     if len(df) >= 20:
-        ma5_v, ma10_v, ma20_v = float(cs.rolling(5).mean().iloc[-1]), float(cs.rolling(10).mean().iloc[-1]), float(cs.rolling(20).mean().iloc[-1])
+        ma5_v, ma10_v, ma20_v = float(df["Close"].rolling(5).mean().iloc[-1]), float(df["Close"].rolling(10).mean().iloc[-1]), float(df["Close"].rolling(20).mean().iloc[-1])
         ma_max, ma_min = max(ma5_v, ma10_v, ma20_v), min(ma5_v, ma10_v, ma20_v)
         if ma_min > 0 and (ma_max - ma_min) / ma_min <= 0.025 and o <= ma_min * 1.005 and c > ma_max and pct >= 3.0 \
                 and float(vs.iloc[-1]) > float(vs.iloc[-6:-1].mean()) * 1.3:
-            add("一陽穿三線", 40)
+            buy.append("一陽穿三線")
 
     # 2. 島狀反轉（低檔整理後跳空向上開高突破前期空方缺口）
     if len(df) >= 20:
@@ -238,11 +292,14 @@ def detect_patterns(df, strict=False):
                 gap_down_lvl = float(sub_isl["High"].iloc[k])
                 break
         if gap_down_lvl and l > float(df["High"].iloc[-2]) * 1.003 and c > o and c >= gap_down_lvl:
-            add("島狀反轉", 45)
+            buy.append("島狀反轉")
 
     # 3. 自適應多時間尺度艾略特波浪理論（讀取 rules.json 可調時間 + ATR 動態轉折）
     if len(df) >= min(R["wave_short_days"], 80):
-        atr_v = float(calc_atr(df, 14).iloc[-1]) if len(df) >= 15 else c * 0.025
+        cs = df["Close"]
+        pc_s = cs.shift(1)
+        tr = pd.concat([df["High"] - df["Low"], (df["High"] - pc_s).abs(), (df["Low"] - pc_s).abs()], axis=1).max(axis=1)
+        atr_v = float(tr.rolling(14).mean().iloc[-1]) if len(df) >= 15 else c * 0.025
         atr_pct = (atr_v / max(c, 1e-6)) if not pd.isna(atr_v) else 0.025
         base_zz = min(max(atr_pct * 3.2, 0.04), 0.14)
         vol_ok = float(vs.iloc[-1]) > float(vs.iloc[-11:-1].mean()) * 1.2
@@ -265,13 +322,13 @@ def detect_patterns(df, strict=False):
                     ret2 = (p2[2] - p3[2]) / max(w1_len, 1e-6)
                     if w1_len > 0 and p3[2] > p1[2] * 1.01 and 0.35 <= ret2 <= 0.80 \
                             and cp <= p2[2] * 1.005 and c > p2[2] and c > o and vol_ok:
-                        add(f"🌊第3浪主升({lvl_tag})", 50)
+                        buy.append(f"🌊第3浪主升({lvl_tag})")
 
                 if p0[0] == "H" and p1[0] == "L" and p2[0] == "H" and p3[0] == "L":
                     wa_len, wc_len = p0[2] - p1[2], p2[2] - p3[2]
                     if wa_len > 0 and p2[2] < p0[2] and 0.60 <= (wc_len / wa_len) <= 1.65 \
                             and l >= p3[2] * 0.985 and c > o and c > cp:
-                        add(f"🌊C浪止跌({lvl_tag})", 45)
+                        buy.append(f"🌊C浪止跌({lvl_tag})")
 
             if len(pivots) >= 5:
                 p0, p1, p2, p3, p4 = pivots[-5], pivots[-4], pivots[-3], pivots[-2], pivots[-1]
@@ -279,48 +336,22 @@ def detect_patterns(df, strict=False):
                     w1_len, w3_len = p1[2] - p0[2], p3[2] - p2[2]
                     if w1_len > 0 and w3_len >= w1_len * 1.1 and p4[2] >= p1[2] * 0.985 \
                             and abs(l - p1[2]) / p1[2] <= 0.04 and c > o and c > cp:
-                        add(f"🌊第4浪低接({lvl_tag})", 45)
-    return tags, bonus
-
-
-
-def detect_sell(df):
-    """高檔反轉、M 頭破頸線與反彈遇 Fib 壓力收黑型態"""
-    if len(df) < 60:
-        return []
-    o, h, c = [float(df[k].iloc[-1]) for k in ("Open", "High", "Close")]
-    op, cp = float(df["Open"].iloc[-2]), float(df["Close"].iloc[-2])
-    op2, cp2 = float(df["Open"].iloc[-3]), float(df["Close"].iloc[-3])
-    ma20, ma20p = float(df["Close"].rolling(20).mean().iloc[-1]), float(df["Close"].rolling(20).mean().iloc[-2])
-    ma60 = float(df["Close"].rolling(60).mean().iloc[-1])
-    h20 = float(df["High"].iloc[-20:].max())
-    near_h = h >= h20 * 0.995 and float(calc_rsi(df["Close"], 14).iloc[-1]) >= 58.0
-
-    tags = []
-    if near_h and (cp2 - op2 > cp2 * 0.012) and abs(cp - op) <= (cp2 - op2) * 0.5 and c < o and c <= (op2 + cp2) / 2.0:
-        tags.append("⚠️高檔夜星")
-    elif near_h and cp > op and c < o and o >= cp * 0.997 and c <= op:
-        tags.append("⚠️空頭吞噬")
-    elif near_h and ((h - max(c, o)) >= max(abs(c - o), c * 0.003) * 1.2 or (h >= h20 and c < o)):
-        tags.append("⚠️高檔避雷針")
-    if cp >= ma20p and cp >= ma60 * 0.98 and c < ma20 and c < o and (c - cp) / cp * 100 <= -2.0:
-        tags.append("⚠️破月線轉弱")
+                        buy.append(f"🌊第4浪低接({lvl_tag})")
 
     # 低檔反彈觸及 Fib 0.500 或 0.618 壓力區收黑（短線停利提示）
-    sub60 = df.iloc[-60:]
-    h60, l60 = float(sub60["High"].max()), float(sub60["Low"].min())
+    ma60 = float(df["Close"].rolling(60).mean().iloc[-1])
+    h60, l60 = float(df["High"].iloc[-60:].max()), float(df["Low"].iloc[-60:].min())
     sw = h60 - l60
-    if sw > 0 and c < ma60 and c < o and not tags:
+    if sw > 0 and c < ma60 and c < o and not sell:
         f5, f6 = h60 - sw * 0.5, h60 - sw * 0.618
-        hit_fib = any(h >= lv * 0.992 and c <= lv * 1.015 for lv in (f5, f6))
-        if hit_fib and (c < cp or (h - o) >= abs(c - o) * 0.5):
-            tags.append("⚠️反彈遇壓")
+        if any(h >= lv * 0.992 and c <= lv * 1.015 for lv in (f5, f6)) and (c < cp or (h - o) >= abs(c - o) * 0.5):
+            sell.append("反彈遇壓")
 
     # M頭破頸線（支援左右峰高低差 ±6% 以內的標準與變形 M 頭）
     if len(df) >= 35:
-        win = df.iloc[-35:]
-        hi_arr = win["High"].astype(float).values
-        lo_arr = win["Low"].astype(float).values
+        win_m = df.iloc[-35:]
+        hi_arr = win_m["High"].astype(float).values
+        lo_arr = win_m["Low"].astype(float).values
         best_pair = None
         for i in range(2, len(hi_arr) - 7):
             if hi_arr[i] >= max(hi_arr[max(0, i - 2):i + 3]):
@@ -332,210 +363,282 @@ def detect_sell(df):
                             best_pair = (p1, p2, neck)
         if best_pair:
             _, _, neck = best_pair
-            if c < neck * 0.995 and cp >= neck * 0.995 and "⚠️M頭破頸線" not in tags:
-                tags.append("⚠️M頭破頸線")
-    return tags
+            if c < neck * 0.995 and cp >= neck * 0.995 and "M頭破頸線" not in sell:
+                sell.append("M頭破頸線")
+    return buy, sell
 
-
-# ================= 資料來源 =================
-def get_twii(lb=60):
-    """加權指數 (^TWII)：證交所 MIS 即時行情（失敗改用 Yahoo）＋季線多空狀態"""
-    try:
-        df = yf.download("^TWII", period="18mo", progress=False, auto_adjust=True)
-        if isinstance(df.columns, pd.MultiIndex):
-            df.columns = df.columns.get_level_values(0)
-        if len(df) < lb:
-            return None
-        ok = lambda v: v not in (None, "-", "")
-        lp = lprev = None
-        try:
-            s, base = requests.Session(), "https://mis.twse." + "com.tw/stock/"
-            s.get(base + "fibest.jsp", headers=HDR, timeout=4)
-            r = s.get(base + "api/getStockInfo.jsp?ex_ch=tse_t00.tw&json=1&delay=0", headers=HDR, timeout=4).json()
-            if r.get("msgArray"):
-                info = r["msgArray"][0]
-                lp = float(info["z"]) if ok(info.get("z")) else None
-                lprev = float(info["y"]) if ok(info.get("y")) else None
-        except Exception:
-            pass
-        if lp is None:
-            try:
-                meta = requests.get("https://" + "query1." + "finance.yahoo." + "com/v8/finance/chart/%5ETWII", headers=HDR, timeout=4).json()["chart"]["result"][0]["meta"]
-                lp = float(meta["regularMarketPrice"])
-                lprev = float(meta.get("previousClose") or meta.get("chartPreviousClose"))
-            except Exception:
-                pass
-        cs = df["Close"].copy()
-        if lp:
-            cc, pc = lp, lprev or float(cs.iloc[-1])
-            if abs(float(cs.iloc[-1]) - cc) > 1:
-                cs = pd.concat([cs, pd.Series([cc])], ignore_index=True)
-        else:
-            cc, pc = float(cs.iloc[-1]), float(cs.iloc[-2])
-        return {"close": cc, "pct": (cc - pc) / pc * 100, "ma60": float(cs.rolling(lb).mean().iloc[-1])}
-    except Exception as e:
-        print("get_twii 錯誤:", e)
-        return None
-
-
-def get_stocks():
-    """上市櫃電子科技類股名單 {代號.TW/.TWO: {id, name}}"""
-    smap = {}
-    for url, suf, kc, kn, ki in [(TWSE_OPENAPI_URL, ".TW", "公司代號", "公司簡稱", "產業別"),
-                                 (TPEX_OPENAPI_URL, ".TWO", "公司代號", "公司簡稱", "產業別")]:
-        try:
-            r = requests.get(url, headers=HDR, timeout=12)
-            if r.status_code == 200:
-                for x in r.json():
-                    c, n, ind = (str(x.get(k, "")).strip() for k in (kc, kn, ki))
-                    if len(c) == 4 and c.isdigit() and (ind in TECH_CODES or ind in TECH_IND):
-                        smap[c + suf] = {"id": c, "name": n}
-        except Exception as e:
-            print(f"OpenAPI 讀取略過 ({suf}): {e}")
-    if not any(k.endswith(".TWO") for k in smap):
-        try:
-            import twstock
-            for c, info in twstock.codes.items():
-                if len(c) == 4 and c.isdigit() and info.type == "股票" and str(info.group).strip() in TECH_IND:
-                    smap[c + (".TW" if info.market == "上市" else ".TWO")] = {"id": c, "name": info.name}
-        except Exception:
-            pass
-    return smap
-
-
-def inst_5d(sid):
-    """近 5 日三大法人買賣超（張）"""
-    if not FINMIND_TOKEN:
-        return 0
-    try:
-        res = requests.get(FINMIND_URL, timeout=8, params={
-            "dataset": "TaiwanStockInstitutionalInvestorsBuySell", "data_id": sid,
-            "start_date": (datetime.now() - timedelta(days=15)).strftime("%Y-%m-%d"), "token": FINMIND_TOKEN}).json()
-        if res.get("msg") == "success" and res.get("data"):
-            df = pd.DataFrame(res["data"])
-            df["net"] = df["buy"] - df["sell"]
-            recent = sorted(df["date"].unique())[-5:]
-            return int(round(df[df["date"].isin(recent)]["net"].sum() / 1000))
-    except Exception:
-        pass
-    return 0
-
-
-def download_all(tickers, batch_size=200):
-    """批次下載日K，只保留至少 125 個交易日的標的"""
-    mdata = {}
-    for i in range(0, len(tickers), batch_size):
-        batch = tickers[i:i + batch_size]
-        try:
-            data = yf.download(batch, period="2y", group_by="ticker", progress=False, threads=True, auto_adjust=True)
-            for t in batch:
-                if t in data.columns.get_level_values(0):
-                    d = data[t].dropna(subset=["Close", "Volume"])
-                    if len(d) >= 125:
-                        mdata[t] = d
-        except Exception as e:
-            print("批次下載錯誤:", e)
-        time.sleep(0.15)
-    return mdata
-
-
-# ================= 三引擎選股 =================
-def scan_stock(df, info, is_bear, min_vol=None, min_price=None):
-    """單檔評估 → (引擎A, 引擎B, 引擎C) 各為訊號 dict 或 None"""
-    none = (None, None, None)
+# ================= 回測：三引擎共用一個引擎 =================
+def _backtest(df, min_len, start, entry, exit2, pre=None):
+    """entry(i,x,c,o,l,h)→是否進場；exit2(c,h,m5,m20,ep)→第二類出場價或 None；pre(i,x)→False 則略過該根。
+    共通出場：停利｜exit2｜啟動保本(鎖利/5日線)｜災難停損｜收盤停損或持有滿 max_hold 日（數值見 rules.json）。"""
+    if len(df) < min_len:
+        return 0, 0.0, 0.0
     cl, op, hi, lo, vo = (df[k] for k in ("Close", "Open", "High", "Low", "Volume"))
-    v5, cv, cc = float((vo / 1000).rolling(5).mean().iloc[-1]), float(vo.iloc[-1]) / 1000, float(cl.iloc[-1])
-    if v5 < (R["min_vol"] if min_vol is None else min_vol) or cc < (R["min_price"] if min_price is None else min_price) or detect_sell(df):
-        return none
+    x = {"cl": cl, "op": op, "hi": hi, "lo": lo, "vo": vo, "vma5": vo.rolling(5).mean(), "rsi": calculate_rsi(cl, 14),
+         **{p: cl.rolling(p).mean() for p in (5, 20, 60, 120, 240)}}
+    trades, ep, hold, armed = [], None, 0, False
+    for i in range(start, len(df) - 1):
+        c, o, l, h = (float(s.iloc[i]) for s in (cl, op, lo, hi))
+        if pre and not pre(i, x):
+            continue
+        if ep is None:
+            if entry(i, x, c, o, l, h):
+                ep, hold, armed = c, 0, False
+            continue
+        hold += 1
+        m5, m20 = float(x[5].iloc[i]), float(x[20].iloc[i])
+        armed = armed or h >= ep * BE_M
+        xp, t2 = None, exit2(c, h, m5, m20, ep)
+        if h >= ep * TP_M:
+            xp = max(o, ep * TP_M)
+        elif t2 is not None:
+            xp = t2
+        elif armed and c <= max(ep * LOCK_M, m5):
+            xp = max(c, ep * LOCK_M)
+        elif l <= ep * DIS_M:
+            xp = min(o, ep * DIS_M)
+        elif c <= ep * STOP_M or hold >= R["max_hold"]:
+            xp = c
+        if xp is not None:
+            trades.append(((xp - ep) / ep - FEE) * 100)
+            ep = None
+    if not trades:
+        return 0, 0.0, 0.0
+    return len(trades), sum(t > 0 for t in trades) / len(trades) * 100, sum(trades) / len(trades)
 
-    m5, m20, m120 = (float(cl.rolling(p).mean().iloc[-1]) for p in (5, 20, 120))
-    m60s = cl.rolling(60).mean()
-    m60, m60_20 = float(m60s.iloc[-1]), float(m60s.iloc[-21])
-    m240 = float(cl.rolling(240).mean().iloc[-1]) if len(df) >= 240 else None
-    rs = calc_rsi(cl, 14)
-    rsi, prsi = float(rs.iloc[-1]), float(rs.iloc[-2])
-    if pd.isna(float(calc_atr(df, 14).iloc[-1])) or m60_20 <= 0 or m60 <= 0 or m20 <= 0:
-        return none
 
-    st_line_s, st_dir_s = calc_supertrend(df, period=10, multiplier=3.0)
-    st_val, st_dir, prev_st_dir = float(st_line_s.iloc[-1]), int(st_dir_s.iloc[-1]), int(st_dir_s.iloc[-2])
-    if pd.isna(st_val):
-        return none
+_exit_5ma = lambda c, h, m5, m20, ep: c if (c < m5 and c >= ep * 1.015) else None          # 引擎A：沿5日線抱波段
+_exit_20ma = lambda c, h, m5, m20, ep: m20 if (h >= m20 and m20 >= ep * 1.018) else None   # 引擎B/C：觸月線落袋
 
-    cp, lp = float(cl.iloc[-2]), float(lo.iloc[-2])
-    co, ch, clow = float(op.iloc[-1]), float(hi.iloc[-1]), float(lo.iloc[-1])
-    pct, vr = (cc - cp) / cp * 100, cv / v5
-    b60, b20 = (cc - m60) / m60, (cc - m20) / m20
 
-    ptags, pbonus = detect_patterns(df)
-    st_flip_green = st_dir == 1 and prev_st_dir == -1
-    if st_flip_green:
-        ptags.insert(0, "🟢ST翻綠")
-        pbonus += 35
-    pstr = " ".join(ptags)
-    box_r = (float(hi.iloc[-6:-1].max()) - float(lo.iloc[-6:-1].min())) / max(float(lo.iloc[-6:-1].min()), 1e-6)
-    near = lambda lv, tol: abs(cc - lv) / lv <= tol or abs(clow - lv) / lv <= tol
-    base = {"id": info["id"], "name": info["name"], "pat": pstr, "pstr": f"{cc:.1f} ({pct:+.1f}%)"}
-    lock = f"{LOCK_TXT}{cc * LOCK_M:.1f}"
-    a = b = c_ = None
+def _entry_breakout(i, x, c, o, l, h):
+    m20, m60, m120 = (float(x[p].iloc[i]) for p in (20, 60, 120))
+    m60p = float(x[60].iloc[i - 20])
+    bh, bl = float(x["hi"].iloc[i - 5:i].max()), float(x["lo"].iloc[i - 5:i].min())
+    box_range = (bh - bl) / bl if bl > 0 else 1.0
+    body, pct = c - o, (c - float(x["cl"].iloc[i - 1])) / float(x["cl"].iloc[i - 1])
+    return ((c > m20 > m60 > m120) and ((m60 - m60p) / m60p >= 0.015) and ((c - m60) / m60 <= 0.22) and box_range <= 0.095
+            and (c > float(x["cl"].iloc[i - 20:i].max())) and body > 0 and (h - c) <= body * R["a_shadow_bt"] and 0.018 <= pct <= 0.09
+            and float(x["vo"].iloc[i]) > float(x["vma5"].iloc[i]) * 1.20 and 52 <= float(x["rsi"].iloc[i]) <= 76)
 
-    # 引擎 A：SuperTrend 與均線型態雙軌順勢突破（含波浪第3浪主升、一陽穿三線獨立入選）
-    is_pattern_bo = any(k in pstr for k in ("看漲旗型", "W底突破", "上升三角", "築底突破", "一陽穿三線", "🌊第3浪主升"))
-    cond_a1 = (cc > m20 > m60 > m120 and st_dir == 1 and (m60 - m60_20) / m60_20 >= 0.015 and b60 <= 0.22
-               and (box_r <= 0.095 or is_pattern_bo) and cc > float(cl.iloc[-21:-1].max()) and vr >= 1.20)
-    cond_a2 = st_flip_green and cc > m60 and cc > m20 and m60 >= m60_20 * 0.995 and b60 <= 0.16 and vr >= 1.50
-    cond_a_wave = any(k in pstr for k in ("🌊第3浪主升", "一陽穿三線")) and cc > m20 and vr >= 1.15
-    if ((cond_a1 or cond_a2) and cc > co and (ch - cc) <= (cc - co) * R["a_shadow_live"] and 1.5 <= pct <= 9.5 and 48 <= rsi <= 80) or (cond_a_wave and cc > co):
-        dyn_stop = min(cc * 0.975, max(cc * STOP_M, st_val))
-        sig_a = "🌊第3浪主升" if "🌊第3浪主升" in pstr else ("一陽穿三線" if "一陽穿三線" in pstr else ("ST翻綠爆量" if cond_a2 and not cond_a1 else "主升突破"))
-        a = {**base, "buy": f"{cc * 0.995:.1f}~{cc * 1.01:.1f}", "sell": f"{lock}｜守ST({st_val:.1f})/5日({m5:.1f})",
-             "stop": f"收盤破 {dyn_stop:.1f} ({(dyn_stop - cc) / cc * 100:.1f}%)",
-             "note": f"{sig_a}/量{vr:.1f}x",
-             "sk": pbonus + vr * 10 + (20 if cond_a2 else 0)}
 
-    # 引擎 B：黃金分割＋季線共振（含波浪第4浪低接獨立入選，適度放寬）
-    h60, l60 = float(hi.iloc[-60:].max()), float(lo.iloc[-60:].min())
+def _entry_fib(i, x, c, o, l, h):
+    m5, m60, m60p = float(x[5].iloc[i]), float(x[60].iloc[i]), float(x[60].iloc[i - 20])
+    r, rp = float(x["rsi"].iloc[i]), float(x["rsi"].iloc[i - 1])
+    h60, l60 = float(x["hi"].iloc[i - 60:i].max()), float(x["lo"].iloc[i - 60:i].min())
     sw = h60 - l60
-    f5, f6, f7 = h60 - sw * 0.5, h60 - sw * 0.618, h60 - sw * 0.786
-    cond_b_wave = "🌊第4浪低接" in pstr and cc > co
-    if sw > 0 and (m60 > m60_20 * 0.995 or cond_b_wave):
-        hf = f6 if near(f6, 0.03) else (f5 if near(f5, 0.03) else None)
-        k_turn = cc >= m5 * 0.985 or (min(cc, co) - clow) > abs(cc - co) * 0.5 or cc > co
-        if (hf and rsi <= 52 and rsi >= prsi * 0.98 and k_turn) or cond_b_wave:
-            base_p = hf if hf else cc
-            conf = hf is not None and abs(hf - m60) / m60 <= 0.03
-            sig_b = "🌊第4浪低接" if cond_b_wave else ("🔥季線共振" if conf else "📐Fib回測")
-            b = {**base, "buy": f"{base_p * 0.99:.1f}~{base_p * 1.005:.1f}", "sell": f"觸月線({m20:.1f})落袋｜{lock}",
-                 "stop": f"收盤破 {max(f7, cc * STOP_M):.1f} ({STOP_TXT})", "note": sig_b,
-                 "sk": pbonus + (100 if conf else 0) + (55 - rsi)}
+    if sw <= 0 or m60 <= m60p:
+        return False
+    f5, f6 = h60 - sw * 0.5, h60 - sw * 0.618
+    hit = any(abs(v - f) / f <= 0.025 for f in (f5, f6) for v in (l, c))
+    return hit and r <= 45 and r > rp and (c >= m5 * 0.99 or (min(c, o) - l) > abs(c - o) * 0.6 or c > o)
 
-    # 引擎 C：高勝率左側超跌低接（含波浪C浪止跌、島狀反轉獨立入選，放寬空頭限制）
-    if sw > 0:
-        n120 = near(m120, 0.04)
-        n240 = m240 is not None and not pd.isna(m240) and near(m240, 0.04)
-        nf7 = near(f7, 0.035)
-        right_turn = (cc >= m5 * 0.99 or cc > co) and rsi >= prsi * 0.98
-        cond_c_wave = any(k in pstr for k in ("🌊C浪止跌", "島狀反轉")) and cc > co and rsi <= 58 and b20 <= 0.08
-        rsi_lim = (R["c_rsi_bear"] + 6) if is_bear else (R["c_rsi"] + 5)
-        if ((n120 or n240 or nf7) and (rsi <= rsi_lim or b20 <= -(R["c_bias"] * 0.85)) and right_turn) or cond_c_wave:
-            stag = "🌊C浪止跌" if "🌊C浪止跌" in pstr else ("島狀反轉" if "島狀反轉" in pstr else ("🧲年線" if n240 else ("🧲半年線" if n120 else "🧲Fib786")))
-            c_ = {**base, "buy": f"{cc * 0.985:.1f}~{cc:.1f}", "sell": f"觸月線({m20:.1f})落袋｜{lock}",
-                  "stop": f"收盤破 {cc * STOP_M:.1f} ({STOP_TXT})", "note": f"{stag}/RSI{rsi:.0f}", "sk": pbonus * 2 + (45 - rsi)}
-    return a, b, c_
 
-def pick_top(groups, is_bear):
-    """各引擎取前 12 → 加入法人買賣超調整分數 → 空頭僅留法人買超 → 各取前 5"""
-    top = [sorted(g, key=lambda i: i["sk"], reverse=True)[:R["cand_top"]] for g in groups]
-    _cands = [x for grp in top for x in grp]
-    with ThreadPoolExecutor(max_workers=8) as ex:  # 法人資料逐檔 HTTP 改並行，順序與結果不變
-        for x, n in zip(_cands, ex.map(lambda x: inst_5d(x["id"]), _cands)):
-            x["net"] = n
-    for grp in top:
-        for x in grp:
-            x["sk"] += min(x["net"] / 50.0, 60.0) if x["net"] > 0 else (-25.0 if x["net"] < 0 else 0)
-    if is_bear and FINMIND_TOKEN:
-        top = [[x for x in grp if x["net"] > 0] for grp in top]
-    return [sorted(g, key=lambda i: i["sk"], reverse=True)[:R["top_n"]] for g in top]
+def _entry_oversold(i, x, c, o, l, h):
+    m5, m20, m120, m240, m240p = float(x[5].iloc[i]), float(x[20].iloc[i]), float(x[120].iloc[i]), float(x[240].iloc[i]), float(x[240].iloc[i - 20])
+    r, rp, lp = float(x["rsi"].iloc[i]), float(x["rsi"].iloc[i - 1]), float(x["lo"].iloc[i - 1])
+    h60, l60 = float(x["hi"].iloc[i - 59:i + 1].max()), float(x["lo"].iloc[i - 59:i + 1].min())
+    f7 = h60 - (h60 - l60) * 0.786 if h60 - l60 > 0 else 0
+    near = lambda lv, tol: abs(c - lv) / lv <= tol or abs(l - lv) / lv <= tol
+    return ((near(m120, 0.035) or near(m240, 0.035) or (f7 > 0 and near(f7, 0.030)))
+            and (r <= R["c_rsi"] or (c - m20) / m20 <= -R["c_bias"]) and (c > m5 and r > rp and (c >= lp or c > o)) and m240 >= m240p * 0.995)
+
+
+def run_v6_backtest(df):
+    """引擎 A：順勢突破 2 年回測"""
+    return _backtest(df, 130, 122, _entry_breakout, _exit_5ma,
+                     pre=lambda i, x: not (float(x[60].iloc[i - 20]) <= 0 or float(x[60].iloc[i]) <= 0))
+
+
+def run_fib_rebound_backtest(df):
+    """引擎 B：黃金分割共振 2 年回測"""
+    return _backtest(df, 70, 62, _entry_fib, _exit_20ma)
+
+
+def run_left_oversold_backtest(df):
+    """引擎 C：高勝率左側超跌低接 2 年回測"""
+    ok = lambda i, x: not (pd.isna(x[240].iloc[i]) or pd.isna(x[240].iloc[i - 20]) or pd.isna(x["rsi"].iloc[i]) or float(x[20].iloc[i]) <= 0)
+    return _backtest(df, 265, 262, _entry_oversold, _exit_20ma, pre=ok)
+
+
+# ================= 單檔三引擎診斷 =================
+def _load_df(stock_id):
+    df = yf.download(f"{stock_id}.TW", period="2y", progress=False, auto_adjust=True)
+    if df.empty:
+        df = yf.download(f"{stock_id}.TWO", period="2y", progress=False, auto_adjust=True)
+    if isinstance(df.columns, pd.MultiIndex):
+        df.columns = df.columns.get_level_values(0)
+    return df.dropna(subset=["Close", "Volume"])
+
+
+def _merge_live(df, rt):
+    """把即時報價併入日K：報價日已有一根就更新，沒有就新增（日期以報價為準，假日不會多一根）"""
+    p, y = rt["price"], rt["yesterday"]
+    o, h, l, v = rt["open"] or p, rt["high"] or p, rt["low"] or p, rt["volume"]
+    today = rt.get("date") or now_tw().strftime("%Y-%m-%d")
+    loc = df.columns.get_loc
+    if df.index[-1].strftime("%Y-%m-%d") == today:
+        df.iloc[-1, loc("Close")] = p
+        df.iloc[-1, loc("High")] = max(float(df["High"].iloc[-1]), h)
+        df.iloc[-1, loc("Low")] = min(float(df["Low"].iloc[-1]), l)
+        df.iloc[-1, loc("Open")] = o
+        if v and v > 0:
+            df.iloc[-1, loc("Volume")] = v
+    else:
+        row = df.iloc[[-1]].copy()
+        row.index = pd.DatetimeIndex([today]).tz_localize(df.index.tz)
+        row["Open"], row["High"], row["Low"], row["Close"] = o, h, l, p
+        if v and v > 0:
+            row["Volume"] = v
+        df = pd.concat([df, row])
+    if y and len(df) >= 2:
+        df.iloc[-2, df.columns.get_loc("Close")] = y
+    return df
+
+
+_ANALYZE_CACHE = {}  # key: (stock_id, include_backtest, include_inst) -> (expire_ts, result)
+
+
+def analyze_single_stock_v6(stock_id, include_backtest=True, include_inst=True, prefetched_df=None, prefetched_rt=None):
+    cache_key = (stock_id, include_backtest, include_inst)
+    now_ts = time.time()
+    if prefetched_df is None and cache_key in _ANALYZE_CACHE and now_ts < _ANALYZE_CACHE[cache_key][0]:
+        return _ANALYZE_CACHE[cache_key][1]
+
+    df = prefetched_df if prefetched_df is not None else _load_df(stock_id)
+    if df is None or df.empty or len(df) < 125:
+        return None
+    rt = prefetched_rt if prefetched_rt is not None else fetch_realtime_quote(stock_id)
+    is_live = bool(rt and rt.get("price"))
+    if is_live:
+        df = _merge_live(df, rt)
+
+
+    name = get_stock_name(stock_id)
+    inst_5d = check_inst_buy_5d(stock_id) if include_inst else None
+    buy_tags, sell_tags = detect_chart_patterns(df)
+
+    close, vol = df["Close"], df["Volume"]
+    curr_c, c_prev, l_prev = float(close.iloc[-1]), float(close.iloc[-2]), float(df["Low"].iloc[-2])
+    curr_o, curr_h, curr_l = float(df["Open"].iloc[-1]), float(df["High"].iloc[-1]), float(df["Low"].iloc[-1])
+    pct_chg = (curr_c - c_prev) / c_prev * 100
+
+    ma5, ma20, ma120 = (float(close.rolling(p).mean().iloc[-1]) for p in (5, 20, 120))
+    ma60_s = close.rolling(60).mean()
+    ma60, ma60_20d_ago = float(ma60_s.iloc[-1]), float(ma60_s.iloc[-21])
+    ma240 = float(close.rolling(240).mean().iloc[-1]) if len(df) >= 240 else None
+    ma240_20d_ago = float(close.rolling(240).mean().iloc[-21]) if len(df) >= 261 else None
+    rsi_s = calculate_rsi(close, 14)
+    rsi, prev_rsi = float(rsi_s.iloc[-1]), float(rsi_s.iloc[-2])
+
+    vol_ma5, curr_v = float(vol.rolling(5).mean().iloc[-1]), float(vol.iloc[-1])
+    vol_ratio = curr_v / vol_ma5 if vol_ma5 > 0 else 1.0
+    prev_20d_high = float(close.iloc[-21:-1].max())
+    box_h, box_l = float(df["High"].iloc[-6:-1].max()), float(df["Low"].iloc[-6:-1].min())
+    box_range = (box_h - box_l) / box_l * 100 if box_l > 0 else 99.0
+    ma60_slope = (ma60 - ma60_20d_ago) / ma60_20d_ago * 100 if ma60_20d_ago > 0 else 0.0
+    ma60_bias = (curr_c - ma60) / ma60 * 100 if ma60 > 0 else 0.0
+    ma20_bias = (curr_c - ma20) / ma20 * 100 if ma20 > 0 else 0.0
+
+    h60, l60 = float(df["High"].iloc[-60:].max()), float(df["Low"].iloc[-60:].min())
+    swing = h60 - l60
+    fib500, fib618, fib786 = h60 - swing * 0.5, h60 - swing * 0.618, h60 - swing * 0.786
+    near = lambda lv, tol: abs(curr_c - lv) / lv <= tol or abs(curr_l - lv) / lv <= tol
+    body, upper_shadow, lower_shadow = curr_c - curr_o, curr_h - curr_c, min(curr_c, curr_o) - curr_l
+
+    # 引擎 A：順勢突破（W底/旗型放寬箱型限制，且排除 M頭）
+    c1_trend = (curr_c > ma20 > ma60 > ma120) and (ma60_slope >= 1.5) and (ma60_bias <= 22.0)
+    c2_box = (box_range <= 9.5) or any(k in buy_tags for k in ("W底突破", "看漲旗型"))
+    c3_clean_k = (body > 0) and (upper_shadow <= body * R["a_shadow_live"]) and (1.8 <= pct_chg <= 9.0)
+    c4_break = (curr_c > prev_20d_high) and (vol_ratio >= 1.20) and (52 <= rsi <= 76)
+    is_v6_pass = c1_trend and c2_box and c3_clean_k and c4_break and not sell_tags
+
+    # 引擎 B：黃金分割＋季線向上＋RSI勾頭
+    near_fib500, near_fib618 = near(fib500, 0.025), near(fib618, 0.025)
+    is_rebound_ready = ((ma60 > ma60_20d_ago) and (near_fib500 or near_fib618) and rsi <= 45 and rsi > prev_rsi
+                        and (curr_c >= ma5 * 0.99 or lower_shadow > abs(body) * 0.6 or curr_c > curr_o) and not sell_tags)
+
+    # 引擎 C：左側超跌低接（站上5日線＋RSI勾頭＋年線趨勢保護）
+    near_ma120 = near(ma120, 0.035)
+    near_ma240 = (ma240 is not None and not pd.isna(ma240)) and near(ma240, 0.035)
+    near_fib786 = near(fib786, 0.030)
+    is_right_turn = (curr_c > ma5) and (rsi > prev_rsi) and (curr_c >= l_prev or curr_c > curr_o)
+    no_240 = ma240_20d_ago is None or pd.isna(ma240_20d_ago) or ma240 is None or pd.isna(ma240)
+    long_term_ok = True if no_240 else (ma240 >= ma240_20d_ago * 0.995)
+    is_left_buy_ready = ((near_ma120 or near_ma240 or near_fib786) and (rsi <= R["c_rsi"] or ma20_bias <= -R["c_bias"] * 100)
+                         and is_right_turn and long_term_ok and not sell_tags)
+
+    close_stop, be_trigger = curr_c * STOP_M, curr_c * BE_M
+    trail_5ma = max(ma5, curr_c * LOCK_M)
+
+    bt_label = ""
+    if include_backtest:
+        v6, reb, left = run_v6_backtest(df), run_fib_rebound_backtest(df), run_left_oversold_backtest(df)
+        fmt = lambda nm, r: f"{nm}回測 {r[0]}次｜勝率 {r[1]:.0f}%｜均報 {r[2]:+.1f}%"
+        if is_v6_pass or (v6[0] > 0 and curr_c >= ma20):
+            bt_label = fmt("順勢突破", v6)
+        elif is_left_buy_ready and left[0] > 0:
+            bt_label = fmt("超跌低接", left)
+        elif reb[0] > 0:
+            bt_label = fmt("黃金共振", reb)
+        elif left[0] > 0:
+            bt_label = fmt("超跌低接", left)
+        else:
+            bt_label = "近 2 年無完全吻合之波段訊號"
+
+    pat_suffix = f"（型態：{'、'.join(buy_tags)}）" if buy_tags else ""
+    take_profit = f"觸月線 {ma20:.1f} 元落袋；或漲逾 {be_trigger:.1f} (+{BE_PCT}%) 守 5日線 ({trail_5ma:.1f})"
+    close_stop_txt = f"收盤價跌破 {close_stop:.1f} 元 (-{STOP_PCT}%) 停損"
+
+    if sell_tags:
+        mode, short_tag = "WAIT", "⚠️做頭警示"
+        action_summary = f"⚠️ 警示：偵測到【{'、'.join(sell_tags)}】做頭轉弱訊號，建議觀望或減碼！"
+        buy_advice = f"暫停追高，靜待回測 {fib618:.1f} 元止跌"
+        sell_advice = f"若持有，反彈不過月線 {ma20:.1f} 元建議獲利了結"
+        stop_advice = f"收盤跌破 {close_stop:.1f} 元嚴格停損"
+    elif is_v6_pass:
+        mode, short_tag = "BREAKOUT", "🚀順勢突破"
+        action_summary = f"🚀 符合順勢突破買點！{pat_suffix}多頭點火可順勢進場。"
+        buy_advice = f"{curr_c * 0.995:.1f} ~ {curr_c * 1.01:.1f} 元（突破確認區）"
+        sell_advice = f"漲逾 {be_trigger:.1f} (+{BE_PCT}%) 啟動保本，沿 5日線 ({trail_5ma:.1f}) 抱波段"
+        stop_advice = f"{close_stop_txt}（防盤中洗盤）"
+    elif is_left_buy_ready:
+        mode, short_tag = "LEFT_BUY", "🧲超跌低接"
+        sup_lvl = "年線 240MA" if near_ma240 else ("半年線 120MA" if near_ma120 else "Fib 0.786 深水區")
+        action_summary = f"🧲 觸及 {sup_lvl} 且站上 5 日線＋RSI 勾頭確認止跌！{pat_suffix}"
+        buy_advice = f"{curr_c * 0.985:.1f} ~ {curr_c:.1f} 元（分批左側低接）"
+        sell_advice = take_profit
+        stop_advice = f"{close_stop_txt}（盤中極端 -{DIS_PCT}% 保護）"
+    elif is_rebound_ready:
+        mode, short_tag = "REBOUND", "📐黃金反彈"
+        hit_lvl = "0.618 黃金深水區" if near_fib618 else "0.500 半山腰支撐"
+        action_summary = f"📐 觸及 {hit_lvl} 且季線向上、RSI 勾頭止跌！{pat_suffix}"
+        buy_advice = f"{curr_l:.1f} ~ {curr_c:.1f} 元（貼近黃金支撐低接）"
+        sell_advice = take_profit
+        stop_advice = f"收盤價跌破 {max(fib786, close_stop):.1f} 元停損；空手跌破站回可抓破底翻"
+    else:
+        mode, short_tag = "WAIT", "⏳觀望"
+        if curr_c > fib500:
+            next_fib_txt, reb_stop = f"0.500 支撐 {fib500:.1f} 元", fib618
+        elif curr_c > fib618:
+            next_fib_txt, reb_stop = f"0.618 支撐 {fib618:.1f} 元", fib786
+        else:
+            next_fib_txt, reb_stop = f"0.786 極限支撐 {fib786:.1f} 元（等站上 5日線 {ma5:.1f}）", close_stop
+        action_summary = f"⏳ 尚未滿足止跌／突破共振條件，建議耐心等待。{pat_suffix}"
+        buy_advice = f"低接等 {next_fib_txt}；追強等站上 {prev_20d_high:.1f} 元"
+        sell_advice = f"若持有，觸及月線 {ma20:.1f} 元可先分批落袋"
+        stop_advice = f"收盤價跌破 {reb_stop:.1f} 元停損（防盤中下影線洗盤）"
+
+    res = {
+        "id": stock_id, "name": name, "inst_5d": inst_5d, "mode": mode, "short_tag": short_tag, "is_live": is_live,
+        "close": curr_c, "pct": pct_chg, "rsi": rsi, "vol_ratio": vol_ratio, "box_range": box_range,
+        "ma60_slope": ma60_slope, "ma60_bias": ma60_bias, "ma20_bias": ma20_bias, "break_lvl": prev_20d_high,
+        "fib500": fib500, "fib618": fib618, "fib786": fib786, "ma120": ma120, "ma240": ma240,
+        "c1": c1_trend, "c2": c2_box, "c3": c3_clean_k, "c4": c4_break, "bt_label": bt_label,
+        "action_summary": action_summary, "buy_advice": buy_advice, "sell_advice": sell_advice, "stop_advice": stop_advice,
+    }
+    _ANALYZE_CACHE[cache_key] = (time.time() + 30, res)
+    return res
 
 
 # ================= LINE Flex 卡片 =================
@@ -547,273 +650,305 @@ def BOX(contents, layout="vertical", **kw):
     return {"type": "box", "layout": layout, "contents": contents, **kw}
 
 
-def build_box(title, color, items):
-    rows = [T(title, weight="bold", color=color, wrap=True)]
-    for x in items:
-        inst = f"法人{x['net']:+,}張" if FINMIND_TOKEN else ""
-        pat = f"【{x['pat']}】" if x.get("pat") else ""
-        add_btn = BOX([T("＋", weight="bold", color="#FFFFFF", align="center")], flex=1, margin="sm", backgroundColor="#0F766E",
-                      cornerRadius="4px", paddingAll="2px", alignItems="center", justifyContent="center",
-                      action={"type": "message", "label": f"新增 {x['id']}", "text": f"新增 {x['id']}"})
-        rows.append(BOX([
-            BOX([T(f"{x['id']} {x['name']} {pat}".strip(), weight="bold", color="#0F172A", flex=5, wrap=True),
-                 T(x["pstr"], "xs", color="#DC2626" if "+" in x["pstr"] else "#16A34A", align="end", flex=3), add_btn],
-                "horizontal", alignItems="center"),
-            T(f"買點: {x['buy']} ｜ 停利: {x['sell']}", "xs", color="#334155", margin="xs", wrap=True),
-            T(f"防守: {x['stop']} ｜ {x['note']} {inst}".strip(), "xs", color="#64748B", margin="xs", wrap=True),
-        ], margin="md", paddingAll="8px", backgroundColor="#F8FAFC", cornerRadius="6px"))
-    return BOX(rows, margin="md")
+def say(text):
+    return {"type": "text", "text": text}
 
 
-def build_payload(twii, is_bear, bo, rb, lb, session_tag="📊盤後總結"):
-    now = datetime.now(TW_TZ).strftime("%Y/%m/%d %H:%M")
-    t_txt = f"加權 {twii['close']:,.0f} ({twii['pct']:+.2f}%) ｜ 季線 {twii['ma60']:,.0f}" if twii else "大盤讀取中"
-    env_txt = "🚨 空頭防守 (收緊RSI≤28＋法人買超)" if is_bear else "🟢 多頭順風 (SuperTrend＋型態三引擎)"
-    body = [T(t_txt, "xs", weight="bold", color="#334155", wrap=True),
-            T(f"環境：{env_txt}", "xs", color="#B91C1C" if is_bear else "#15803D", margin="xs", wrap=True)]
-    sec_a = ("🚀 引擎A：ST翻綠爆量／順勢突破", "#2563EB", bo)
-    sec_b = ("📉 引擎B：黃金分割＋季線共振", "#16A34A", rb)
-    sec_c = ("🧲 引擎C：高勝率超跌止跌低接", "#D97706", lb)
-    for title, col, items in ([sec_c, sec_b, sec_a] if is_bear else [sec_a, sec_b, sec_c]):
-        if items:
-            body += [{"type": "separator", "margin": "md"}, build_box(f"{title} ({len(items)}檔)", col, items)]
+MODE_COLOR = {"BREAKOUT": "#B91C1C", "LEFT_BUY": "#B45309", "REBOUND": "#0F766E", "WAIT": "#64748B"}
+CARD_STYLE = {  # mode: (header 背景, 狀態標題, 標題色)
+    "BREAKOUT": ("#B91C1C", "🚀 符合順勢突破買點（含旗型/W底）！", "#FDE047"),
+    "LEFT_BUY": ("#B45309", "🧲 符合高勝率超跌止跌買點！", "#FEF08A"),
+    "REBOUND": ("#0F766E", "📐 黃金分割支撐止跌（搶反彈訊號）", "#99F6E4"),
+    "WAIT": ("#1E293B", "🔍 三引擎診斷與操作建議 (突破/共振/左側)", "#93C5FD"),
+}
+
+
+def msg_btn(label, text, **kw):
+    return {"type": "button", "height": "sm", "action": {"type": "message", "label": label, "text": text}, **kw}
+
+
+def build_stock_reply_card(s, in_watchlist=False):
+    header_bg, status_title, title_color = CARD_STYLE.get(s["mode"], CARD_STYLE["WAIT"])
+    price_tag = "⚡即時" if s.get("is_live") else "收盤"
+    inst = s["inst_5d"]
+    if inst is not None:
+        inst_color = "#D32F2F" if inst > 0 else ("#2E7D32" if inst < 0 else "#475569")
+        inst_text = f"近5日三大法人：{'+' if inst > 0 else ''}{inst:,} 張"
+    else:
+        inst_color, inst_text = "#475569", "近5日三大法人：盤後更新中"
+    ck = lambda ok: "✅" if ok else "❌"
+    ma240_txt = f"{s['ma240']:.1f}" if (s["ma240"] is not None and not pd.isna(s["ma240"])) else "—"
+    sid = s["id"]
+    wl_btn = msg_btn("➖ 移出自選股" if in_watchlist else "➕ 加入自選股", f"刪除 {sid}" if in_watchlist else f"新增 {sid}",
+                     style="secondary" if in_watchlist else "primary", color="#64748B" if in_watchlist else "#0F766E")
+    fib = lambda lbl, k, col: T(f"{lbl}\n{s[k]:.1f}", "xs", color=col, weight="bold", align="center", wrap=True)
+    cond = lambda i, txt, m="xs": T(f"{ck(s[f'c{i}'])} {txt}", margin=m, color="#334155", wrap=True)
+
     bubble = {
         "type": "bubble", "size": "mega",
-         "header": BOX([T(f"📊 台股 AI 三引擎選股｜{session_tag} ({now})", "md", weight="bold", color="#FFFFFF"),
-                       T(f"推播時間：{now}", "xs", color="#E2E8F0", margin="xs")],
-                      backgroundColor="#991B1B" if is_bear else "#1E3A8A", paddingAll="14px"),
-        "body": BOX(body),
-        "footer": BOX([{"type": "button", "style": "primary", "color": "#2563EB", "height": "sm",
-                        "action": {"type": "uri", "label": "📈 開啟互動 K 線與賣點看板", "uri": APP_URL}}]),
+        "header": BOX([
+            T(status_title, color=title_color, weight="bold"),
+            T(f"{sid} {s['name']}", "xxl", color="#FFFFFF", weight="bold", margin="xs"),
+            T(f"{price_tag}：{s['close']:.2f} ({'+' if s['pct'] >= 0 else ''}{s['pct']:.2f}%) ｜ RSI：{s['rsi']:.1f} ｜ 月乖離：{s['ma20_bias']:+.1f}%",
+              "xs", color="#F1F5F9", margin="xs", wrap=True),
+        ], backgroundColor=header_bg, paddingAll="16px"),
+        "body": BOX([
+            T(f"🏦 {inst_text}", color=inst_color, weight="bold"),
+            T(f"📊 {s['bt_label']}", color="#1E3A8A", weight="bold", margin="xs", wrap=True),
+            {"type": "separator", "margin": "md"},
+            BOX([
+                T(s["action_summary"], "md", color="#0F172A", weight="bold", wrap=True),
+                T(f"🟢 買進：{s['buy_advice']}", color="#1E40AF", weight="bold", margin="md", wrap=True),
+                T(f"🔴 停利：{s['sell_advice']}", color="#B91C1C", weight="bold", margin="sm", wrap=True),
+                T(f"🛡️ 防守/停損：{s['stop_advice']}", color="#15803D", weight="bold", margin="sm", wrap=True),
+            ], margin="md", backgroundColor="#F8FAFC", paddingAll="12px", cornerRadius="8px"),
+            {"type": "separator", "margin": "md"},
+            BOX([fib("Fib 0.500", "fib500", "#334155"), fib("Fib 0.618", "fib618", "#0F766E"), fib("Fib 0.786", "fib786", "#B91C1C")],
+                "horizontal", margin="md", backgroundColor="#F1F5F9", paddingAll="8px", cornerRadius="6px"),
+            BOX([T(f"半年線 120MA：{s['ma120']:.1f}", "xs", color="#6D28D9", weight="bold", align="center"),
+                 T(f"年線 240MA：{ma240_txt}", "xs", color="#475569", weight="bold", align="center")],
+                "horizontal", margin="xs", backgroundColor="#F8FAFC", paddingAll="6px", cornerRadius="6px"),
+            {"type": "separator", "margin": "lg"},
+            T("📋 順勢突破條件檢核：", color="#475569", weight="bold", margin="md"),
+            cond(1, f"四線多頭＋季線斜率 ({s['ma60_slope']:+.1f}% / 乖離 {s['ma60_bias']:.1f}%)", "sm"),
+            cond(2, f"箱型壓縮 ({s['box_range']:.1f}%<=9.5%) 或旗型/W底"),
+            cond(3, "實體飽滿紅K防隔日沖 (漲幅1.8~9%)"),
+            cond(4, f"突破20日高 {s['break_lvl']:.1f} ＋ 出量 ({s['vol_ratio']:.1f}x)"),
+        ], paddingAll="16px"),
+        "footer": BOX([wl_btn, msg_btn("📋 掃描自選股", "掃描", style="secondary")], "horizontal", spacing="sm", paddingAll="12px"),
     }
-    return {"to": LINE_USER_ID, "messages": [{"type": "flex", "altText": f"📊 台股 AI 三引擎盤後訊號 ({now})", "contents": bubble}]}
+    return {"type": "flex", "altText": f"{sid} {s['name']} 三引擎診斷報告", "contents": bubble}
 
 
-# ================= 盤中即時買賣訊號推播（執行：python scanner_bot.py alert）=================
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-WATCHLIST_FILE, ALERT_STATE_FILE = os.path.join(BASE_DIR, "watchlist.json"), os.path.join(BASE_DIR, "alert_state.json")
-MIS_BASE = "https://mis.twse." + "com.tw/stock/"
-
-
-def now_tw():
-    return datetime.now(TW_TZ)
-
-
-def load_watchlist():
-    """讀取同資料夾的 watchlist.json（與看板、LINE 機器人共用的自選股）"""
-    try:
-        with open(WATCHLIST_FILE, encoding="utf-8") as f:
-            return [c for c in dict.fromkeys(str(x) for x in json.load(f)) if len(c) == 4 and c.isdigit()]
-    except Exception as e:
-        print("讀取 watchlist.json 失敗：", e)
-        return []
-
-
-def get_live_quotes(codes):
-    """證交所 MIS 一次查多檔盤中即時報價 → {代號: {price, yesterday, open, high, low, volume, date, name, suffix}}"""
-    out, ok = {}, (lambda v: v not in (None, "-", ""))
+def _batch_realtime_quotes(stock_ids):
+    """一次向證交所 MIS 查詢多檔即時報價，避免逐檔建立連線被限流"""
+    hdr = {"User-Agent": "Mozilla/5.0"}
+    ok = lambda v: v not in (None, "-", "")
+    out = {}
     try:
         s = requests.Session()
-        s.get(MIS_BASE + "fibest.jsp", headers=HDR, timeout=4)
-        ex = "|".join(f"{m}_{c}.tw" for c in codes for m in ("tse", "otc"))
-        r = s.get(MIS_BASE + f"api/getStockInfo.jsp?ex_ch={ex}&json=1&delay=0", headers=HDR, timeout=8).json()
+        s.get(MIS_BASE + "fibest.jsp", headers=hdr, timeout=3)
+        ex = "|".join(f"{m}_{sid}.tw" for sid in stock_ids for m in ("tse", "otc"))
+        r = s.get(MIS_BASE + f"api/getStockInfo.jsp?ex_ch={ex}&json=1&delay=0", headers=hdr, timeout=5).json()
         for info in r.get("msgArray", []):
-            p = info.get("z") if ok(info.get("z")) else info.get("pz")
-            if ok(p) and float(p) > 0:
+            raw_p = info.get("z") if ok(info.get("z")) else info.get("pz")
+            if ok(raw_p) and float(raw_p) > 0:
                 g = lambda k: float(info[k]) if ok(info.get(k)) else None
                 d = str(info.get("d", ""))
-                out[str(info.get("c"))] = {"price": float(p), "yesterday": g("y"), "open": g("o"), "high": g("h"), "low": g("l"),
-                                           "volume": int(float(info["v"])) * 1000 if ok(info.get("v")) else None,
-                                           "date": f"{d[:4]}-{d[4:6]}-{d[6:8]}" if len(d) == 8 else None,
-                                           "name": info.get("n") or str(info.get("c")), "suffix": ".TWO" if info.get("ex") == "otc" else ".TW"}
+                out[str(info.get("c"))] = {
+                    "price": float(raw_p), "yesterday": g("y"), "open": g("o"), "high": g("h"), "low": g("l"),
+                    "volume": int(float(info["v"])) * 1000 if ok(info.get("v")) else None,
+                    "date": f"{d[:4]}-{d[4:6]}-{d[6:8]}" if len(d) == 8 else None,
+                }
     except Exception as e:
-        print("即時報價失敗：", e)
+        print(f"批次即時報價略過: {e}")
     return out
 
 
-def volume_factor(now):
-    """盤中成交量推估倍數：把已開盤分鐘數換算成全日量（至少以 alert_min_elapsed 分鐘計，避免開盤初期放大過度）"""
-    elapsed = (now.hour - 9) * 60 + now.minute
-    return 1.0 if elapsed >= 270 else 270.0 / max(elapsed, R["alert_min_elapsed"])
+def scan_watchlist(stock_ids):
+    """批次抓取日K與即時報價並依訊號優先度排序"""
+    if not stock_ids:
+        return []
+    priority, results = {"BREAKOUT": 0, "LEFT_BUY": 1, "REBOUND": 2, "WAIT": 3}, []
+    get_stock_name(stock_ids[0])
+    rt_map = _batch_realtime_quotes(stock_ids)
 
-
-def merge_live(df, q, vol_factor=1.0):
-    """把即時報價併入日K：報價日已有一根就更新，沒有就新增（日期以報價為準）；成交量以推估全日量計"""
-    p, y = q["price"], q["yesterday"]
-    o, h, l, v = q["open"] or p, q["high"] or p, q["low"] or p, q["volume"]
-    day = q["date"] or now_tw().strftime("%Y-%m-%d")
-    df, loc = df.copy(), df.columns.get_loc
-    if df.index[-1].strftime("%Y-%m-%d") == day:
-        df.iloc[-1, loc("Close")] = p
-        df.iloc[-1, loc("High")] = max(float(df["High"].iloc[-1]), h)
-        df.iloc[-1, loc("Low")] = min(float(df["Low"].iloc[-1]), l)
-        df.iloc[-1, loc("Open")] = o
-        if v and v > 0:
-            df.iloc[-1, loc("Volume")] = v * vol_factor
-    else:
-        row = df.iloc[[-1]].copy()
-        row.index = pd.DatetimeIndex([day]).tz_localize(df.index.tz)
-        row["Open"], row["High"], row["Low"], row["Close"] = o, h, l, p
-        if v and v > 0:
-            row["Volume"] = v * vol_factor
-        df = pd.concat([df, row])
-    if y and len(df) >= 2:
-        df.iloc[-2, loc("Close")] = y
-    return df
-
-
-def collect_alerts(code, df, name, is_bear):
-    """回傳 [(類型, 標籤, 說明)]（類型 buy / sell）：與看板「買賣訊號」欄位同一套判斷，另加三引擎進場訊號"""
-    out = [("sell", t, "") for t in detect_sell(df)]
-    buys, _ = detect_patterns(df, True)
-    _, st_dir = calc_supertrend(df, period=10, multiplier=3.0)
-    if int(st_dir.iloc[-1]) == 1 and int(st_dir.iloc[-2]) == -1:
-        buys = ["🟢ST翻綠"] + buys
-    out += [("buy", t, "") for t in buys]
-    for tag, hit in zip(("🚀引擎A", "📉引擎B", "🧲引擎C"), scan_stock(df, {"id": code, "name": name}, is_bear, 0, 0)):
-        if hit:
-            out.append(("buy", f"{tag} {hit['note']}", f"買點 {hit['buy']} ｜ 停利 {hit['sell']} ｜ 防守 {hit['stop']}"))
-    return out
-
-
-def load_alert_state(today):
+    tickers = [f"{sid}.TW" for sid in stock_ids] + [f"{sid}.TWO" for sid in stock_ids]
+    df_map = {}
     try:
-        with open(ALERT_STATE_FILE, encoding="utf-8") as f:
-            st = json.load(f)
-        if st.get("date") == today and isinstance(st.get("sent"), list):
-            return st
-    except Exception:
-        pass
-    return {"date": today, "sent": []}
+        raw = yf.download(tickers, period="2y", group_by="ticker", progress=False, threads=True, auto_adjust=True)
+        lvl0 = set(raw.columns.get_level_values(0)) if isinstance(raw.columns, pd.MultiIndex) else set()
+        for sid in stock_ids:
+            for suf in (".TW", ".TWO"):
+                tk = sid + suf
+                if tk in lvl0:
+                    d = raw[tk].dropna(subset=["Close", "Volume"])
+                    if len(d) >= 125:
+                        df_map[sid] = d
+                        break
+    except Exception as e:
+        print(f"批次下載日K失敗: {e}")
+
+    for sid in stock_ids:
+        try:
+            res = analyze_single_stock_v6(
+                sid, include_backtest=False, include_inst=False,
+                prefetched_df=df_map.get(sid), prefetched_rt=rt_map.get(sid, {})
+            )
+            if res:
+                results.append(res)
+        except Exception as e:
+            print(f"掃描 {sid} 失敗: {e}")
+    results.sort(key=lambda r: (priority.get(r["mode"], 9), -r["pct"]))
+    return results
 
 
-def build_alert_payload(items, twii, now):
-    """items: [(代號, 名稱, 現價文字, 類型, 標籤, 說明)]"""
+def build_watchlist_scan_card(results, title_text="📋 自選股三引擎快篩總覽"):
+    triggered = [r for r in results if r["mode"] != "WAIT"]
+    app_url = os.environ.get("STREAMLIT_APP_URL", "https://streamlit.app")
     rows = []
-    for code, name, px, kind, tag, detail in items[:20]:
-        buy = kind == "buy"
+    for r in results:
+        pct_color = "#DC2626" if r["pct"] > 0 else ("#16A34A" if r["pct"] < 0 else "#475569")
+        act = {"type": "message", "label": f"查詢 {r['id']}", "text": r["id"]}
         rows.append(BOX([
-            BOX([T(f"{'🟢買' if buy else '🔴賣'} {code} {name}", weight="bold", color="#0F172A", flex=5, wrap=True),
-                 T(px, "xs", color="#DC2626" if "+" in px else "#16A34A", align="end", flex=3)], "horizontal", alignItems="center"),
-            T(tag, color="#B91C1C" if buy else "#15803D", weight="bold", margin="xs", wrap=True),
-            *([T(detail, "xs", color="#475569", margin="xs", wrap=True)] if detail else []),
-        ], margin="md", paddingAll="8px", backgroundColor="#F8FAFC", cornerRadius="6px"))
-    if len(items) > 20:
-        rows.append(T(f"…另有 {len(items) - 20} 則，請開啟看板查看", "xs", color="#64748B", margin="md"))
-    t_txt = f"加權 {twii['close']:,.0f} ({twii['pct']:+.2f}%) ｜ 季線 {twii['ma60']:,.0f}" if twii else ""
-    codes = ",".join(dict.fromkeys(i[0] for i in items))
+            BOX([T(f"{r['id']} {r['name']}", color="#0F172A", weight="bold"),
+                 T(f"RSI {r['rsi']:.0f} ｜ 量比 {r['vol_ratio']:.1f}x", "xxs", color="#64748B")], flex=4, action=act),
+            BOX([T(f"{'⚡' if r.get('is_live') else ''}{r['close']:.2f}", color="#0F172A", weight="bold"),
+                 T(f"{'+' if r['pct'] >= 0 else ''}{r['pct']:.2f}%", "xs", color=pct_color, weight="bold")],
+                flex=3, alignItems="flex-end", action=act),
+            BOX([T(r["short_tag"], "xs", color=MODE_COLOR.get(r["mode"], "#64748B"), weight="bold")],
+                flex=3, justifyContent="center", alignItems="flex-end", action=act),
+            BOX([T("＋", color="#FFFFFF", weight="bold", align="center")], flex=1, margin="sm", backgroundColor="#0F766E",
+                cornerRadius="4px", paddingAll="2px", alignItems="center", justifyContent="center",
+                action={"type": "message", "label": f"新增 {r['id']}", "text": f"新增 {r['id']}"}),
+        ], "horizontal", alignItems="center", backgroundColor="#FFFBEB" if r["mode"] != "WAIT" else "#FFFFFF",
+            paddingAll="8px", cornerRadius="6px", margin="xs"))
+    if not rows:
+        rows.append(T("📭 自選股清單目前為空，請輸入「新增 2330」加入股票。", color="#64748B", wrap=True))
+
+    footer = [T("💡 點擊左側看詳細 ｜ 點右側「＋」加入自選", "xxs", color="#64748B", align="center", wrap=True)]
+    if results:
+        footer.append({"type": "button", "style": "primary", "color": "#2563EB", "height": "sm", "margin": "sm",
+                       "action": {"type": "uri", "label": "📈 在看板中開啟此清單", "uri": f"{app_url}/?watch={','.join(r['id'] for r in results)}"}})
     bubble = {
         "type": "bubble", "size": "mega",
-        "header": BOX([T("🔔 盤中買賣訊號", "md", weight="bold", color="#FFFFFF"),
-                       T(f"{now:%Y/%m/%d %H:%M}　{t_txt}".strip(), "xs", color="#E2E8F0", margin="xs", wrap=True)],
-                      backgroundColor="#7C2D12", paddingAll="14px"),
-        "body": BOX(rows),
-        "footer": BOX([{"type": "button", "style": "primary", "color": "#2563EB", "height": "sm",
-                        "action": {"type": "uri", "label": "📈 開啟看板", "uri": f"{APP_URL}/?watch={codes}"}}]),
+        "header": BOX([
+            T(f"⏱️ 更新時間：{now_tw().strftime('%m/%d %H:%M')}（點擊個股看詳細）", "xs", color="#93C5FD", weight="bold"),
+            T(title_text, "xl", color="#FFFFFF", weight="bold", margin="xs"),
+            T(f"共掃描 {len(results)} 檔 ｜ 觸發訊號：{len(triggered)} 檔", "xs", color="#FDE047" if triggered else "#CBD5E1", weight="bold", margin="xs"),
+        ], backgroundColor="#0F172A", paddingAll="16px"),
+        "body": BOX(rows, paddingAll="12px"),
+        "footer": BOX(footer, paddingAll="10px"),
     }
-    return {"to": LINE_USER_ID, "messages": [{"type": "flex", "altText": f"🔔 盤中買賣訊號 {len(items)} 則（{now:%H:%M}）", "contents": bubble}]}
+    return {"type": "flex", "altText": f"{title_text}（觸發 {len(triggered)} 檔）", "contents": bubble}
 
 
-def alert_main():
-    """盤中輪詢自選股：有「新」的買賣訊號才推播；同一檔同一訊號當天只推一次（記錄在 alert_state.json）"""
-    now = now_tw()
-    if now.weekday() >= 5 or not (dtime(9, 0) <= now.time() <= dtime(13, 35)):
-        print("非盤中時段，略過")
-        return
-    if not LINE_TOKEN or not LINE_USER_ID:
-        print("未設定 LINE 環境變數，略過")
-        return
-    codes = load_watchlist()
-    if not codes:
-        print("自選股清單為空，略過")
-        return
-    quotes = get_live_quotes(codes)
-    dates = {q["date"] for q in quotes.values() if q["date"]}
-    if not quotes or (dates and now.strftime("%Y-%m-%d") not in dates):
-        print("無即時報價或今日休市，略過")
-        return
-    twii = get_twii(60)
-    is_bear = bool(twii and twii["close"] < twii["ma60"])
-    mdata = download_all([c + quotes[c]["suffix"] for c in codes if c in quotes])
-    state = load_alert_state(now.strftime("%Y-%m-%d"))
-    vf, new, keys = volume_factor(now), [], []
-    for code in codes:
-        q = quotes.get(code)
-        df = mdata.get(code + q["suffix"]) if q else None
-        if df is None:
-            continue
+# ================= LINE 收發 =================
+def format_watchlist_summary(wl):
+    if not wl:
+        return "📭 你的自選股清單目前是空的。\n輸入「新增 2330 2303」可加入股票，或輸入「重設自選」恢復預設清單。"
+    return (f"📋 目前自選股清單（共 {len(wl)}/{MAX_WL} 檔）：\n" + "\n".join(f"• {sid} {get_stock_name(sid)}" for sid in wl)
+            + "\n\n💡 常用指令：\n• 輸入「掃描」：一鍵快篩所有自選股\n• 輸入「新增 2330 2603」：加入清單\n"
+              "• 輸入「刪除 2330」：移出清單\n• 輸入「重設自選」：恢復預設清單")
+
+
+def send_line_reply(reply_token, user_id, messages):
+    headers = {"Content-Type": "application/json", "Authorization": f"Bearer {LINE_TOKEN}"}
+    if reply_token:
+        r = requests.post(LINE_REPLY_URL, headers=headers, json={"replyToken": reply_token, "messages": messages}, timeout=15)
+        print("LINE Reply 結果：", r.status_code, r.text)
+        if r.status_code == 200:
+            return
+    if user_id:
+        r2 = requests.post(LINE_PUSH_URL, headers=headers, json={"to": user_id, "messages": messages}, timeout=15)
+        print("LINE Push 備援結果：", r2.status_code, r2.text)
+
+
+def _codes(text):
+    return list(dict.fromkeys(re.findall(r"\b(\d{4})\b", text)))
+
+
+def _fmt_ids(ids):
+    return [f"{sid} {get_stock_name(sid)}" for sid in ids]
+
+
+def _bullets(title, items):
+    return title + "\n" + "\n".join(f"• {x}" for x in items)
+
+
+def cmd_add(wl, codes):
+    added, existed, skipped = [], [], []
+    for sid in codes:
+        if sid in wl:
+            existed.append(sid)
+        elif len(wl) >= MAX_WL:
+            skipped.append(sid)
+        else:
+            wl.append(sid)
+            added.append(sid)
+    save_watchlists()
+    parts = []
+    if added:
+        parts.append(_bullets("✅ 已加入自選股：", _fmt_ids(added)))
+    if existed:
+        parts.append(_bullets("ℹ️ 已在清單中：", _fmt_ids(existed)))
+    if skipped:
+        parts.append(f"⚠️ 自選股上限為 {MAX_WL} 檔，未加入：" + ", ".join(skipped))
+    parts.append(f"\n📊 目前共 {len(wl)}/{MAX_WL} 檔（輸入「掃描」立即快篩）")
+    return "\n".join(parts)
+
+
+def cmd_del(wl, codes):
+    removed = [sid for sid in codes if sid in wl]
+    not_found = [sid for sid in codes if sid not in wl]
+    names = _fmt_ids(removed)  # 先取名稱再刪除
+    for sid in removed:
+        wl.remove(sid)
+    save_watchlists()
+    parts = []
+    if removed:
+        parts.append(_bullets("🗑️ 已移出自選股：", names))
+    if not_found:
+        parts.append("ℹ️ 不在清單中：" + ", ".join(not_found))
+    parts.append(f"\n📊 目前剩餘 {len(wl)}/{MAX_WL} 檔（輸入「清單」查看全部）")
+    return "\n".join(parts)
+
+
+def handle_text(user_text, user_id):
+    """回傳要送出的 LINE 訊息（單一訊息 dict），無需回覆則回傳 None"""
+    wl = get_user_watchlist(user_id)
+    full = lambda pat: re.fullmatch(pat, user_text, re.IGNORECASE)
+
+    if full(r"(清單|列表|自選清單|我的自選|list|help|\?|？|說明|指令)"):
+        return say(format_watchlist_summary(wl))
+    if full(r"(重設自選|重置自選|恢復預設|reset)"):
+        wl[:] = list(BASE_WATCHLIST)
+        save_watchlists()
+        return say("✅ 已將自選股恢復為預設清單：\n" + format_watchlist_summary(wl))
+    if full(r"(清空自選|清除自選|clear)"):
+        wl.clear()
+        save_watchlists()
+        return say("🗑️ 已清空你的自選股清單。\n隨時可輸入「新增 2330」重新加入。")
+    if (m := re.match(r"^(?:新增|加入|add|\+)\s*(.+)$", user_text, re.IGNORECASE)):
+        codes = _codes(m.group(1))
+        return say(cmd_add(wl, codes) if codes else "⚠️ 請輸入正確的 4 碼股票代號，例如：新增 2330 2603")
+    if (m := re.match(r"^(?:刪除|移除|移出|delete|del|remove|-)\s*(.+)$", user_text, re.IGNORECASE)):
+        codes = _codes(m.group(1))
+        return say(cmd_del(wl, codes) if codes else "⚠️ 請輸入要刪除的 4 碼股票代號，例如：刪除 2330")
+    if full(r"(掃描|自選|自選股|快篩|watchlist|scan)"):
+        print(f"執行自選股掃描 ({user_id})：{wl}")
+        return build_watchlist_scan_card(scan_watchlist(wl), f"📋 我的自選股掃描 ({len(wl)} 檔)")
+
+    ids = _codes(user_text)
+    if len(ids) >= 2:
+        ids = ids[:MAX_WL]
+        print(f"執行臨時多檔掃描：{ids}")
+        return build_watchlist_scan_card(scan_watchlist(ids), f"🔎 臨時清單掃描 ({len(ids)} 檔)")
+    if len(ids) == 1:
+        sid = ids[0]
+        print(f"收到單檔查詢：{sid}，來自：{user_id}")
         try:
-            df = merge_live(df, q, vf)
-            cc, pc = float(df["Close"].iloc[-1]), float(df["Close"].iloc[-2])
-            px = f"{cc:.1f} ({(cc - pc) / pc * 100:+.1f}%)"
-            for kind, tag, detail in collect_alerts(code, df, q["name"], is_bear):
-                key = f"{code}|{kind}|{tag}"
-                if key not in state["sent"]:
-                    new.append((code, q["name"], px, kind, tag, detail))
-                    keys.append(key)
+            res = analyze_single_stock_v6(sid, include_backtest=True, include_inst=True)
+            return build_stock_reply_card(res, in_watchlist=(sid in wl)) if res else say(f"❌ 找不到代號 {sid} 或上市櫃資料不足 125 個交易日。")
         except Exception as e:
-            print(f"{code} 評估失敗：{e}")
-    if not new:
-        print("沒有新的買賣訊號")
-        return
-    resp = requests.post(LINE_PUSH_URL, headers={"Content-Type": "application/json", "Authorization": f"Bearer {LINE_TOKEN}"},
-                         json=build_alert_payload(new, twii, now), timeout=15)
-    print("LINE Push Status:", resp.status_code, resp.text)
-    if resp.status_code == 200:  # 推播成功才記錄，失敗的下一輪會重試
-        state["sent"] += keys
-        with open(ALERT_STATE_FILE, "w", encoding="utf-8") as f:
-            json.dump(state, f, ensure_ascii=False, indent=1)
+            print("分析錯誤：", e)
+            return say(f"⚠️ 分析 {sid} 時發生錯誤：{e}")
+    return None
 
 
-def main():
-    twii = get_twii(60)
-    is_bear = bool(twii and twii["close"] < twii["ma60"])
-    smap = get_stocks()
-    if not smap:
-        print("無法取得科技股清單，結束執行")
-        return
-    mdata = download_all(list(smap.keys()))
-    groups = [[], [], []]
-    for t, df in mdata.items():
-        for g, hit in zip(groups, scan_stock(df, smap[t], is_bear)):
-            if hit:
-                g.append(hit)
-    bo, rb, lb = pick_top(groups, is_bear)
-    tw_now = datetime.now(TW_TZ)
-    is_intraday = (tw_now.hour < 13) or (tw_now.hour == 13 and tw_now.minute <= 35)
-    session_tag = "⚡盤中快報" if is_intraday else "📊盤後總結"
+@app.route("/callback", methods=["POST"])
+def callback():
+    body = request.get_json(silent=True)
+    if not body or "events" not in body:
+        return "OK"
+    for ev in body["events"]:
+        if ev.get("type") == "message" and ev.get("message", {}).get("type") == "text":
+            user_id = ev.get("source", {}).get("userId")
+            msg = handle_text(ev["message"]["text"].strip(), user_id)
+            if msg:
+                send_line_reply(ev.get("replyToken"), user_id, [msg])
+    return "OK"
 
-    # 同步寫入 GitHub daily_picks.json，讓網頁看板「匯入精選」隨時抓到最新名單
-    if GH_TOKEN and GH_REPO and (bo or rb or lb):
-        try:
-            url = f"{GH_API_BASE}{GH_REPO}/contents/daily_picks.json"
-            hdr = {"Authorization": f"token {GH_TOKEN}", "Accept": "application/vnd.github.v3+json"}
-            r_get = requests.get(url, headers=hdr, timeout=6)
-            sha = r_get.json().get("sha") if r_get.status_code == 200 else None
-            picks_data = {
-                "updated_at": tw_now.strftime("%Y-%m-%d %H:%M"),
-                "session": session_tag,
-                "A": [x["id"] for x in bo],
-                "B": [x["id"] for x in rb],
-                "C": [x["id"] for x in lb],
-                "all_ids": list(dict.fromkeys([x["id"] for x in (bo + rb + lb)])),
-            }
-            payload = {
-                "message": f"Update daily_picks ({tw_now.strftime('%Y-%m-%d %H:%M')})",
-                "content": base64.b64encode(json.dumps(picks_data, ensure_ascii=False, indent=2).encode("utf-8")).decode("utf-8"),
-            }
-            if sha:
-                payload["sha"] = sha
-            requests.put(url, headers=hdr, json=payload, timeout=10)
-        except Exception as e:
-            print(f"同步 daily_picks.json 失敗: {e}")
-
-    if not LINE_TOKEN or not LINE_USER_ID or not (bo or rb or lb):
-        print("無符合條件之標的或未設定 LINE 環境變數")
-        return
-    resp = requests.post(LINE_PUSH_URL, headers={"Content-Type": "application/json", "Authorization": f"Bearer {LINE_TOKEN}"},
-                         json=build_payload(twii, is_bear, bo, rb, lb, session_tag), timeout=15)
-    print("LINE Push Status:", resp.status_code, resp.text)
 
 if __name__ == "__main__":
-    alert_main() if sys.argv[1:2] == ["alert"] else main()
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)))
