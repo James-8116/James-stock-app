@@ -1,4 +1,4 @@
-import os, sys, time, json, requests
+import os, sys, time, json, base64, requests
 import yfinance as yf
 import pandas as pd
 import numpy as np
@@ -13,6 +13,9 @@ FINMIND_TOKEN = _env("FINMIND_TOKEN")
 LINE_TOKEN = _env("LINE_CHANNEL_ACCESS_TOKEN", "LINE_TOKEN", "LINE_ACCESS_TOKEN")
 LINE_USER_ID = _env("LINE_USER_ID", "USER_ID")
 APP_URL = os.environ.get("STREAMLIT_APP_URL", "https://james-stockapp." + "streamlit.app")
+GH_TOKEN = _env("GITHUB_TOKEN", "GH_TOKEN")
+GH_REPO = _env("GITHUB_REPO", "GH_REPO")
+GH_API_BASE = "https://api.github." + "com/repos/"
 
 # 網址刻意拆開相加（避免貼上時被自動轉成超連結而損壞）
 FINMIND_URL = "https://api.finmindtrade." + "com/api/v4/data"
@@ -770,7 +773,7 @@ def main():
                 "A": [x["id"] for x in bo],
                 "B": [x["id"] for x in rb],
                 "C": [x["id"] for x in lb],
-                "all": list(dict.fromkeys([x["id"] for x in (bo + rb + lb)])),
+                "all_ids": list(dict.fromkeys([x["id"] for x in (bo + rb + lb)])),
             }
             payload = {
                 "message": f"Update daily_picks ({tw_now.strftime('%Y-%m-%d %H:%M')})",
