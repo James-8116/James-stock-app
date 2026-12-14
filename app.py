@@ -966,22 +966,40 @@ if twii:
     tw_df = tw_raw.droplevel(1, axis=1) if isinstance(tw_raw.columns, pd.MultiIndex) else tw_raw
     tw_wave_status, tw_wave_sub = "震盪整理中", f"季線 {twii['ma60']:,.0f}（{'空頭' if is_bear else '多頭'}）"
     if tw_df is not None and len(tw_df) >= 60:
-        w_pats, _ = detect_patterns(tw_df)
-        w_hits = [p for p in w_pats if p.startswith("🌊")]
-        if w_hits:
-            tw_wave_status = " / ".join(w_hits)
-            tw_wave_sub = "觸發波浪轉折訊號"
-        else:
-            w_scales = st.session_state.get("wave_cfg") or (
-                (R["wave_short_days"], R["wave_short_scale"], "中短"),
-                (R["wave_long_days"], R["wave_long_scale"], "大浪"),
-            )
-            lb_s = int(w_scales[0][0])
-            sub_c = tw_df["Close"].iloc[-lb_s:]
-            pos_pct = (twii["close"] - float(sub_c.min())) / max(float(sub_c.max()) - float(sub_c.min()), 1e-6) * 100
-            tw_wave_status = f"中短波段 {pos_pct:.0f}% 位階"
-            tw_wave_sub = f"高 {float(sub_c.max()):,.0f} / 低 {float(sub_c.min()):,.0f}"
+        w_scales = st.session_state.get("wave_cfg") or (
+            (R["wave_short_days"], R["wave_short_scale"], "中短"),
+            (R["wave_long_days"], R["wave_long_scale"], "大浪"),
+        )
+        lb_s, sc_s, _ = w_scales[0]
+        sub_df = tw_df.iloc[-int(lb_s):]
+        sub_c = sub_df["Close"]
+        pos_pct = (twii["close"] - float(sub_c.min())) / max(float(sub_c.max()) - float(sub_c.min()), 1e-6) * 100
 
+        atr_v = float(calc_atr(tw_df, 14).iloc[-1]) if len(tw_df) >= 15 else twii["close"] * 0.02
+        zz = min(max((atr_v / max(twii["close"], 1e-6)) * 3.2 * sc_s, 0.03), 0.14)
+        pivs, tr_w, lp = [], 0, float(sub_c.iloc[0])
+        for idx_w in range(1, len(sub_df)):
+            hi_w, lo_w = float(sub_df["High"].iloc[idx_w]), float(sub_df["Low"].iloc[idx_w])
+            if tr_w == 0:
+                if hi_w >= lp * (1 + zz): pivs.append(("L", lp)); tr_w, lp = 1, hi_w
+                elif lo_w <= lp * (1 - zz): pivs.append(("H", lp)); tr_w, lp = -1, lo_w
+            elif tr_w == 1:
+                if hi_w > lp: lp = hi_w
+                elif lo_w <= lp * (1 - zz): pivs.append(("H", lp)); tr_w, lp = -1, lo_w
+            else:
+                if lo_w < lp: lp = lo_w
+                elif hi_w >= lp * (1 + zz): pivs.append(("L", lp)); tr_w, lp = 1, hi_w
+
+        wave_name = "波段整理"
+        if len(pivs) >= 3:
+            p1, p2, p3 = pivs[-3], pivs[-2], pivs[-1]
+            if tr_w == 1:
+                wave_name = "初升第1浪 / B浪反彈" if p3[1] < p1[1] else "主升第3浪推進"
+            else:
+                wave_name = "修正C浪趕底" if p2[1] < p1[1] else "第2/4浪回檔"
+
+        tw_wave_status = f"{wave_name} ({pos_pct:.0f}%)"
+        tw_wave_sub = f"區間高 {float(sub_c.max()):,.0f} / 低 {float(sub_c.min()):,.0f}"
     c1, c2 = st.columns(2)
     c1.metric("🇹🇼 加權指數", f"{twii['close']:,.0f}", f"{twii['diff']:+,.0f} ({twii['pct']:+.2f}%)")
     c2.metric("🌊 大盤波浪位階", tw_wave_status, tw_wave_sub)
