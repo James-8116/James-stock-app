@@ -1,4 +1,5 @@
 import os, time, json, base64, requests
+from concurrent.futures import ThreadPoolExecutor
 import streamlit as st
 import yfinance as yf
 import pandas as pd
@@ -202,7 +203,32 @@ def _swings(df, kind):
     return float(a.max()), float(b.max()), win.loc[a.idxmax():b.idxmax()]
 
 
-def detect_patterns(df, strict=False):
+def _zigzag(w_df, zz):
+    """ATR 動態轉折（轉折幅度 zz）：回傳 (pivots, trend, last_p, last_i)；pivots 元素為 (H/L, 位置, 價格)。改用 list 取值，結果與逐筆 iloc 完全相同"""
+    hi_a, lo_a = w_df["High"].to_numpy(dtype=float).tolist(), w_df["Low"].to_numpy(dtype=float).tolist()
+    pivots = []
+    trend_w, last_p, last_i = 0, float(w_df["Close"].iloc[0]), 0
+    for idx_w in range(1, len(hi_a)):
+        hi_w, lo_w = hi_a[idx_w], lo_a[idx_w]
+        if trend_w == 0:
+            if hi_w >= last_p * (1 + zz):
+                pivots.append(("L", last_i, last_p)); trend_w, last_p, last_i = 1, hi_w, idx_w
+            elif lo_w <= last_p * (1 - zz):
+                pivots.append(("H", last_i, last_p)); trend_w, last_p, last_i = -1, lo_w, idx_w
+        elif trend_w == 1:
+            if hi_w > last_p:
+                last_p, last_i = hi_w, idx_w
+            elif lo_w <= last_p * (1 - zz):
+                pivots.append(("H", last_i, last_p)); trend_w, last_p, last_i = -1, lo_w, idx_w
+        else:
+            if lo_w < last_p:
+                last_p, last_i = lo_w, idx_w
+            elif hi_w >= last_p * (1 + zz):
+                pivots.append(("L", last_i, last_p)); trend_w, last_p, last_i = 1, hi_w, idx_w
+    return pivots, trend_w, last_p, last_i
+
+
+def detect_patterns(df, strict=False, rsi=None):
     """買點型態 → (標籤, 加分)；strict=True 用於 K 線圖標記，會先過濾位階不佳者"""
     if len(df) < 15:
         return [], 0
@@ -221,7 +247,7 @@ def detect_patterns(df, strict=False):
     base_bo, deep_bot = False, below_240
     if len(df) >= 60:
         ma20, ma60 = float(cs.rolling(20).mean().iloc[-1]), float(cs.rolling(60).mean().iloc[-1])
-        rsi = float(calc_rsi(cs, 14).iloc[-1])
+        rsi = float(calc_rsi(cs, 14).iloc[-1]) if rsi is None else rsi  # K線圖迴圈可預先傳入（RSI 只依賴過去資料，值相同）
         b20, b60 = (c - ma20) / ma20, (c - ma60) / ma60
         base_bo = float(cs.iloc[-6:-1].min()) < ma60 and c > ma20 and c > ma60 and ((c > o and pct >= 3.0) or pct >= 4.0) and rsi <= 76.0
         if not has_240 and c < ma60 * 0.84 and (rsi <= 34.0 or b20 <= -0.09) and c > cp and l >= lp * 0.985:
@@ -319,25 +345,7 @@ def detect_patterns(df, strict=False):
             continue
         zz = min(max(base_zz * scale, 0.035), 0.16)
         w_df = df.iloc[-lookback:-1]
-        pivots = []
-        trend_w, last_p, last_i = 0, float(w_df["Close"].iloc[0]), 0
-        for idx_w in range(1, len(w_df)):
-            hi_w, lo_w = float(w_df["High"].iloc[idx_w]), float(w_df["Low"].iloc[idx_w])
-            if trend_w == 0:
-                if hi_w >= last_p * (1 + zz):
-                    pivots.append(("L", last_i, last_p)); trend_w, last_p, last_i = 1, hi_w, idx_w
-                elif lo_w <= last_p * (1 - zz):
-                    pivots.append(("H", last_i, last_p)); trend_w, last_p, last_i = -1, lo_w, idx_w
-            elif trend_w == 1:
-                if hi_w > last_p:
-                    last_p, last_i = hi_w, idx_w
-                elif lo_w <= last_p * (1 - zz):
-                    pivots.append(("H", last_i, last_p)); trend_w, last_p, last_i = -1, lo_w, idx_w
-            else:
-                if lo_w < last_p:
-                    last_p, last_i = lo_w, idx_w
-                elif hi_w >= last_p * (1 + zz):
-                    pivots.append(("L", last_i, last_p)); trend_w, last_p, last_i = 1, hi_w, idx_w
+        pivots, trend_w, last_p, last_i = _zigzag(w_df, zz)
 
         if len(pivots) >= 4:
             p0, p1, p2, p3 = pivots[-4], pivots[-3], pivots[-2], pivots[-1]
@@ -377,7 +385,7 @@ def detect_patterns(df, strict=False):
 
 
 
-def detect_sell(df):
+def detect_sell(df, rsi=None):
     """高檔反轉、M 頭破頸線與反彈遇 Fib 壓力收黑型態"""
     if len(df) < 60:
         return []
@@ -387,7 +395,7 @@ def detect_sell(df):
     ma20, ma20p = float(df["Close"].rolling(20).mean().iloc[-1]), float(df["Close"].rolling(20).mean().iloc[-2])
     ma60 = float(df["Close"].rolling(60).mean().iloc[-1])
     h20 = float(df["High"].iloc[-20:].max())
-    rsi = float(calc_rsi(df["Close"], 14).iloc[-1])
+    rsi = float(calc_rsi(df["Close"], 14).iloc[-1]) if rsi is None else rsi
     near_h = h >= h20 * 0.995 and rsi >= 58.0
     tags = []
     if near_h and (cp2 - op2 > cp2 * 0.012) and abs(cp - op) <= (cp2 - op2) * 0.5 and c < o and c <= (op2 + cp2) / 2.0:
@@ -451,6 +459,7 @@ def render_chart(df, title):
     bx, by, bt, sx, sy, stxt = [], [], [], [], [], []
     off, gap_min = len(df) - lb, max(3, lb // 12)
     holding, entry_p, entry_idx, peak_p = False, 0.0, 0, 0.0
+    rsi_all = calc_rsi(df["Close"], 14)  # 只算一次，迴圈內逐根取值
     for idx in range(lb):
         if off + idx < 60:
             continue
@@ -458,10 +467,10 @@ def render_chart(df, title):
         cur_c = float(sub["Close"].iloc[idx])
         cur_h = float(sub["High"].iloc[idx])
         cur_l = float(sub["Low"].iloc[idx])
-        b, _ = detect_patterns(sl, True)
+        b, _ = detect_patterns(sl, True, rsi_all.iloc[off + idx])
         if int(st_dir_full.iloc[off + idx]) == 1 and int(st_dir_full.iloc[off + idx - 1]) == -1:
             b = ["🟢ST翻綠"] + b
-        s = detect_sell(sl)
+        s = detect_sell(sl, rsi_all.iloc[off + idx])
 
         if not holding and b and (not bx or idx - ds.index(bx[-1]) >= gap_min):
             bx.append(ds[idx]); by.append(cur_l * 0.985); bt.append(" ".join(b))
@@ -502,25 +511,7 @@ def render_chart(df, title):
             continue
         zz = min(max(base_zz * scale, 0.035), 0.16)
         w_df = df.iloc[-int(lookback):]
-        pivots = []
-        trend_w, last_p, last_i = 0, float(w_df["Close"].iloc[0]), 0
-        for idx_w in range(1, len(w_df)):
-            hi_w, lo_w = float(w_df["High"].iloc[idx_w]), float(w_df["Low"].iloc[idx_w])
-            if trend_w == 0:
-                if hi_w >= last_p * (1 + zz):
-                    pivots.append(("L", last_i, last_p)); trend_w, last_p, last_i = 1, hi_w, idx_w
-                elif lo_w <= last_p * (1 - zz):
-                    pivots.append(("H", last_i, last_p)); trend_w, last_p, last_i = -1, lo_w, idx_w
-            elif trend_w == 1:
-                if hi_w > last_p:
-                    last_p, last_i = hi_w, idx_w
-                elif lo_w <= last_p * (1 - zz):
-                    pivots.append(("H", last_i, last_p)); trend_w, last_p, last_i = -1, lo_w, idx_w
-            else:
-                if lo_w < last_p:
-                    last_p, last_i = lo_w, idx_w
-                elif hi_w >= last_p * (1 + zz):
-                    pivots.append(("L", last_i, last_p)); trend_w, last_p, last_i = 1, hi_w, idx_w
+        pivots, trend_w, last_p, last_i = _zigzag(w_df, zz)
         pivots.append(("H" if trend_w == 1 else "L", last_i, last_p))
 
         # 以波浪最後一組高低點重算 Fib（優先取大浪，若無則取中短浪）
@@ -1030,9 +1021,12 @@ with t1:
                     if hit:
                         grp.append(hit)
         bo, rb, lb = [sorted(x, key=lambda i: i["sk"], reverse=True)[:R["cand_top"]] for x in (bo, rb, lb)]
+        _cands = [x for grp in (bo, rb, lb) for x in grp]
+        with ThreadPoolExecutor(max_workers=8) as _ex:  # 法人資料逐檔 HTTP 改並行，順序與結果不變
+            for x, _n in zip(_cands, _ex.map(lambda x: inst_5d(x["代號"], FINMIND_TOKEN), _cands)):
+                x["_net"] = _n
         for grp in (bo, rb, lb):
             for x in grp:
-                x["_net"] = inst_5d(x["代號"], FINMIND_TOKEN)
                 x["5日法人"] = f"{x['_net']:+,}張" if FINMIND_TOKEN else "未填Token"
                 if x["_net"] > 0:
                     x["sk"] += min(x["_net"] / 50.0, 60.0)
@@ -1184,7 +1178,7 @@ with t3:
         else:
             st.warning("⚠️ 即時報價取得失敗，暫用日K資料")
 
-    WCOLS = ["股票", "現價", "買點區間", "目標賣點", "訊號"]
+    WCOLS = ["股票", "現價", "買點區間", "目標賣點", "訊號", "ST軌道", "月線", "季線", "Fib 0.618", "防守0.786", "RSI/狀態"]
     rows, wcharts, vcodes = [], {}, []
     for c in st.session_state["wcodes"]:
         df = dl_single(c)
@@ -1225,7 +1219,10 @@ with t3:
             sell_rng = f"觸月線({res_p:.1f})落袋" if cc < m20 else f"壓力 {res_p:.1f} 落袋"
 
         rows.append({"股票": lbl, "現價": f"{'⚡' if c in live else ''}{cc:.1f} ({(cc - pc) / pc * 100:+.1f}%)",
-                     "買點區間": buy_rng, "目標賣點": sell_rng, "訊號": pat})
+                     "買點區間": buy_rng, "目標賣點": sell_rng, "訊號": pat,
+                     "ST軌道": f"🟢支撐 {st_val:.1f}" if st_dir == 1 else f"🔴壓力 {st_val:.1f}",
+                     "月線": f"{m20:.1f}", "季線": f"{m60:.1f}", "Fib 0.618": f"{f6:.1f}", "防守0.786": f"{f7:.1f}",
+                     "RSI/狀態": f"{rsi:.0f} / {stat}"})
         wcharts[lbl] = (df, lbl)
 
     df_watch = pd.DataFrame(rows) if rows else pd.DataFrame(columns=WCOLS)
