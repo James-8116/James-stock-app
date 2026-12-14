@@ -149,7 +149,7 @@ def get_stock_name(stock_id):
     now_ts = time.time()
     if not STOCK_NAME_CACHE or now_ts > CACHE_EXPIRE_TS:
         temp = {}
-        for url, kc, kn in ((TWSE_STOCK_URL, "Code", "Name"), (TPEX_STOCK_URL, "SecuritiesCompanyCode", "CompanyName")):
+        for url, kc, kn in ((TWSE_STOCK_URL, "Code", "Name"), (TPEX_STOCK_URL, "公司代號", "公司名稱")):
             try:
                 for r in requests.get(url, timeout=10).json():
                     sid, sname = str(r.get(kc, "")).strip(), str(r.get(kn, "")).strip()
@@ -157,20 +157,20 @@ def get_stock_name(stock_id):
                         temp[sid] = sname
             except Exception:
                 pass
-        if not temp and FINMIND_TOKEN:
-            try:
-                res = requests.get(FINMIND_URL, params={"dataset": "TaiwanStockInfo", "token": FINMIND_TOKEN}, timeout=10).json()
-                if res.get("msg") == "success" and res.get("data"):
-                    for row in res["data"]:
-                        sid, sname = str(row.get("stock_id", "")).strip(), str(row.get("stock_name", "")).strip()
-                        if sid and sname:
-                            temp[sid] = sname
-            except Exception:
-                pass
         if temp:
             STOCK_NAME_CACHE, CACHE_EXPIRE_TS = temp, now_ts + 43200
+    if stock_id not in STOCK_NAME_CACHE:
+        try:
+            s = requests.Session()
+            s.get(MIS_BASE + "fibest.jsp", headers={"User-Agent": "Mozilla/5.0"}, timeout=3)
+            r = s.get(MIS_BASE + f"api/getStockInfo.jsp?ex_ch=tse_{stock_id}.tw|otc_{stock_id}.tw&json=1&delay=0", headers={"User-Agent": "Mozilla/5.0"}, timeout=3).json()
+            for info in r.get("msgArray", []):
+                if str(info.get("c", "")).strip() == stock_id and info.get("n"):
+                    STOCK_NAME_CACHE[stock_id] = str(info["n"]).strip()
+                    break
+        except Exception:
+            pass
     return STOCK_NAME_CACHE.get(stock_id, stock_id)
-
 
 def fetch_realtime_quote(stock_id):
     """證交所/櫃買盤中即時報價 (MIS API)，失敗時安全回傳 None"""
