@@ -293,11 +293,24 @@ def detect_sell(df):
         if hit_fib and (c < cp or (h - o) >= abs(c - o) * 0.5):
             tags.append("⚠️反彈遇壓")
 
-    h1, h2, mid = _swings(df, "M")
-    if len(mid) >= 5 and h1 > 0:
-        m_neck = float(mid["Low"].min())
-        if abs(h1 - h2) / h1 <= 0.035 and (h1 - m_neck) / h1 >= 0.05 and cp >= m_neck and c < m_neck and c < o:
-            tags.append("⚠️M頭破頸線")
+    # M頭破頸線（支援左右峰高低差 ±6% 以內的標準與變形 M 頭）
+    if len(df) >= 35:
+        win = df.iloc[-35:]
+        hi_arr = win["High"].astype(float).values
+        lo_arr = win["Low"].astype(float).values
+        best_pair = None
+        for i in range(2, len(hi_arr) - 7):
+            if hi_arr[i] >= max(hi_arr[max(0, i - 2):i + 3]):
+                for j in range(i + 4, len(hi_arr) - 1):
+                    if hi_arr[j] >= max(hi_arr[max(0, j - 2):min(len(hi_arr), j + 3)]):
+                        p1, p2 = hi_arr[i], hi_arr[j]
+                        neck = float(np.min(lo_arr[i:j + 1]))
+                        if abs(p1 - p2) / max(p1, p2) <= 0.06 and min(p1, p2) >= neck * 1.035:
+                            best_pair = (p1, p2, neck)
+        if best_pair:
+            _, _, neck = best_pair
+            if c < neck * 0.995 and cp >= neck * 0.995 and "⚠️M頭破頸線" not in tags:
+                tags.append("⚠️M頭破頸線")
     return tags
 
 
