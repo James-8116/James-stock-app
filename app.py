@@ -631,7 +631,7 @@ def get_stocks(token, tech=True):
                         smap[c + suf] = {"id": c, "name": n}
         except Exception:
             pass
-    if not smap:
+    if not any(k.endswith(".TWO") for k in smap):
         try:
             import twstock
             for c, info in twstock.codes.items():
