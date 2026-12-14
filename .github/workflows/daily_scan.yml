@@ -9,6 +9,9 @@ on:
     - cron: '0 10 * * 1-5'
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   run-scanner:
     runs-on: ubuntu-latest
@@ -36,5 +39,4 @@ jobs:
           STREAMLIT_APP_URL: "https://streamlit.app"
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPO: ${{ github.repository }}
-
         run: python scanner_bot.py
