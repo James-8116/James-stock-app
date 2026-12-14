@@ -416,21 +416,38 @@ def render_chart(df, title):
 
     bx, by, bt, sx, sy, stxt = [], [], [], [], [], []
     off, gap_min = len(df) - lb, max(3, lb // 12)
-    holding = False
+    holding, entry_p, entry_idx, peak_p = False, 0.0, 0, 0.0
     for idx in range(lb):
         if off + idx < 60:
             continue
         sl = df.iloc[:off + idx + 1]
+        cur_c = float(sub["Close"].iloc[idx])
+        cur_h = float(sub["High"].iloc[idx])
+        cur_l = float(sub["Low"].iloc[idx])
         b, _ = detect_patterns(sl, True)
         if int(st_dir_full.iloc[off + idx]) == 1 and int(st_dir_full.iloc[off + idx - 1]) == -1:
             b = ["🟢ST翻綠"] + b
         s = detect_sell(sl)
+
         if not holding and b and (not bx or idx - ds.index(bx[-1]) >= gap_min):
-            bx.append(ds[idx]); by.append(float(sub["Low"].iloc[idx]) * 0.985); bt.append(" ".join(b))
-            holding = True
-        elif holding and s and (not sx or idx - ds.index(sx[-1]) >= gap_min):
-            sx.append(ds[idx]); sy.append(float(sub["High"].iloc[idx]) * 1.015); stxt.append(" ".join(s))
-            holding = False
+            bx.append(ds[idx]); by.append(cur_l * 0.985); bt.append(" ".join(b))
+            holding, entry_p, entry_idx, peak_p = True, cur_c, idx, cur_c
+        elif holding:
+            peak_p = max(peak_p, cur_h)
+            hold_days = idx - entry_idx
+            sell_reasons = list(s)
+            if cur_c <= entry_p * (1 - R["close_stop"]):
+                sell_reasons.append(f"🛑停損(-{R['close_stop']*100:.1f}%)")
+            elif peak_p >= entry_p * (1 + R["be_trigger"]) and cur_c <= entry_p * (1 + R["be_lock"]):
+                sell_reasons.append("🛡️保本出場")
+            elif cur_c >= entry_p * (1 + R["take_profit"]):
+                sell_reasons.append(f"🎯停利(+{R['take_profit']*100:.0f}%)")
+            elif hold_days >= R["max_hold"]:
+                sell_reasons.append(f"⏰到期({R['max_hold']}日)")
+
+            if sell_reasons and (not sx or idx - ds.index(sx[-1]) >= gap_min):
+                sx.append(ds[idx]); sy.append(cur_h * 1.015); stxt.append(" ".join(sell_reasons))
+                holding = False
     if bx:
         fig.add_trace(go.Scatter(x=bx, y=by, mode="markers+text", name="買點", text=bt, textposition="bottom center", textfont=dict(color="#DC2626", size=11), marker=dict(symbol="triangle-up", size=11, color="#EF4444")))
     if sx:
