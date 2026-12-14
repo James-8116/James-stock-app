@@ -5,7 +5,7 @@ import yfinance as yf
 import pandas as pd
 import numpy as np
 import plotly.graph_objects as go
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, time as dtime
 from types import SimpleNamespace
 
 st.set_page_config(page_title="台股 AI 全天候三引擎波段監控看板", page_icon="📊", layout="wide")
@@ -52,7 +52,7 @@ RULE_DEFAULTS = {
     "a_shadow_bt": 0.45, "c_rsi": 30, "c_rsi_bear": 28, "c_bias": 0.10,
     "min_vol": 1000, "min_price": 20, "cand_top": 12, "top_n": 5, "max_watchlist": 15,
     "wave_short_days": 140, "wave_short_scale": 0.65,
-    "wave_long_days": 480, "wave_long_scale": 1.15
+    "wave_long_days": 480, "wave_long_scale": 1.15, "alert_min_elapsed": 30
 }
 
 def load_rules(section):
@@ -709,12 +709,21 @@ def get_live(codes):
     return out, (datetime.now(timezone.utc) + timedelta(hours=8)).strftime("%H:%M:%S")
 
 
+def volume_factor(day, now):
+    """盤中成交量推估倍數（與 scanner_bot 同一公式）：只有「報價日＝今天、平日 09:00~13:30」才把已開盤量換算成全日量（至少以 alert_min_elapsed 分鐘計）；盤後、假日、報價是舊資料時一律 1.0"""
+    if day != now.strftime("%Y-%m-%d") or now.weekday() >= 5 or not (dtime(9, 0) <= now.time() <= dtime(13, 30)):
+        return 1.0
+    elapsed = (now.hour - 9) * 60 + now.minute
+    return 1.0 if elapsed >= 270 else 270.0 / max(elapsed, R["alert_min_elapsed"])
+
+
 def merge_live(df, q):
     """把即時報價併入日K：交易日已有一根就更新，沒有就新增（日期以報價為準，假日不會多一根）"""
     p, y = q["price"], q["yesterday"]
     o, h, l, v = q["open"] or p, q["high"] or p, q["low"] or p, q["volume"]
     day = q["date"] or (datetime.now(timezone.utc) + timedelta(hours=8)).strftime("%Y-%m-%d")
     df, loc = df.copy(), df.columns.get_loc
+    v = int(round(v * volume_factor(day, datetime.now(timezone.utc) + timedelta(hours=8)))) if v else v  # 盤中量推估為全日量
     if df.index[-1].strftime("%Y-%m-%d") == day:
         df.iloc[-1, loc("Close")] = p
         df.iloc[-1, loc("High")] = max(float(df["High"].iloc[-1]), h)
@@ -1178,7 +1187,7 @@ with t3:
         else:
             st.warning("⚠️ 即時報價取得失敗，暫用日K資料")
 
-    WCOLS = ["股票", "現價", "買點區間", "目標賣點", "訊號", "ST軌道", "月線", "季線", "Fib 0.618", "防守0.786", "RSI/狀態"]
+    WCOLS = ["股票", "現價", "買點區間", "目標賣點", "訊號"]
     rows, wcharts, vcodes = [], {}, []
     for c in st.session_state["wcodes"]:
         df = dl_single(c)
@@ -1219,10 +1228,7 @@ with t3:
             sell_rng = f"觸月線({res_p:.1f})落袋" if cc < m20 else f"壓力 {res_p:.1f} 落袋"
 
         rows.append({"股票": lbl, "現價": f"{'⚡' if c in live else ''}{cc:.1f} ({(cc - pc) / pc * 100:+.1f}%)",
-                     "買點區間": buy_rng, "目標賣點": sell_rng, "訊號": pat,
-                     "ST軌道": f"🟢支撐 {st_val:.1f}" if st_dir == 1 else f"🔴壓力 {st_val:.1f}",
-                     "月線": f"{m20:.1f}", "季線": f"{m60:.1f}", "Fib 0.618": f"{f6:.1f}", "防守0.786": f"{f7:.1f}",
-                     "RSI/狀態": f"{rsi:.0f} / {stat}"})
+                     "買點區間": buy_rng, "目標賣點": sell_rng, "訊號": pat})
         wcharts[lbl] = (df, lbl)
 
     df_watch = pd.DataFrame(rows) if rows else pd.DataFrame(columns=WCOLS)
