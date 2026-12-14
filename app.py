@@ -962,7 +962,8 @@ with st.sidebar:
 st.title("📊 台股三引擎看板")
 if twii:
     # 🌊 計算大盤即時波浪位階（隨左側波浪天數滑桿同步更新）
-    tw_df = fetch_hist("^TWII")
+    tw_raw = yf.download("^TWII", period="2y", progress=False, auto_adjust=True)
+    tw_df = tw_raw.droplevel(1, axis=1) if isinstance(tw_raw.columns, pd.MultiIndex) else tw_raw
     tw_wave_status, tw_wave_sub = "震盪整理中", f"季線 {twii['ma60']:,.0f}（{'空頭' if is_bear else '多頭'}）"
     if tw_df is not None and len(tw_df) >= 60:
         w_pats, _ = detect_patterns(tw_df)
