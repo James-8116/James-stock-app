@@ -45,10 +45,12 @@ BT_UNIVERSE = [
     "2356.TW", "2324.TW", "8046.TW", "3189.TW", "2353.TW", "2377.TW", "5483.TWO", "6488.TWO", "3105.TWO", "8299.TWO",
 ]
 # ================= 共用規則（rules.json）=================
-RULE_DEFAULTS = {"be_trigger": 0.065, "be_lock": 0.025, "take_profit": 0.12, "close_stop": 0.065, "disaster_stop": 0.105, "max_hold": 18, "fee": 0.00585,
-                 "a_shadow_live": 0.40, "a_shadow_bt": 0.45, "c_rsi": 30, "c_rsi_bear": 28, "c_bias": 0.10,
-                 "min_vol": 1000, "min_price": 20, "cand_top": 12, "top_n": 5}
-
+RULE_DEFAULTS = {
+    "be_trigger": 0.065, "be_lock": 0.025, "take_profit": 0.12, "close_stop": 0.065,
+    "disaster_stop": 0.105, "max_hold": 18, "fee": 0.00585, "a_shadow_live": 0.40,
+    "a_shadow_bt": 0.45, "c_rsi": 30, "c_rsi_bear": 28, "c_bias": 0.10,
+    "min_vol": 1000, "min_price": 20, "cand_top": 12, "top_n": 5, "max_watchlist": 15
+}
 
 def load_rules(section):
     """讀取同資料夾的 rules.json：common 為三支共用值、section 為本檔專屬覆寫；缺檔或欄位錯誤時用內建預設"""
@@ -128,7 +130,12 @@ def load_daily_picks_gh():
 
 
 def sync_watch(codes, toast=None):
-    """寫回 session、雲端與網址參數後重新整理"""
+    """寫回 session、雲端與網址參數後重新整理（自動套用 max_watchlist 上限）"""
+    max_wl = R["max_watchlist"]
+    codes = list(dict.fromkeys(codes))
+    if len(codes) > max_wl:
+        codes = codes[:max_wl]
+        toast = f"⚠️ 自選股上限為 {max_wl} 檔，已自動保留前 {max_wl} 檔"
     st.session_state["wcodes"] = codes
     save_watchlist_gh(codes)
     if codes:
