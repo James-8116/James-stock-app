@@ -1225,10 +1225,7 @@ with t3:
             sell_rng = f"觸月線({res_p:.1f})落袋" if cc < m20 else f"壓力 {res_p:.1f} 落袋"
 
         rows.append({"股票": lbl, "現價": f"{'⚡' if c in live else ''}{cc:.1f} ({(cc - pc) / pc * 100:+.1f}%)",
-                     "買點區間": buy_rng, "目標賣點": sell_rng, "訊號": pat,
-                     "ST軌道": f"🟢支撐 {st_val:.1f}" if st_dir == 1 else f"🔴壓力 {st_val:.1f}",
-                     "月線": f"{m20:.1f}", "季線": f"{m60:.1f}", "Fib 0.618": f"{f6:.1f}", "防守0.786": f"{f7:.1f}",
-                     "RSI/狀態": f"{rsi:.0f} / {stat}"})
+                     "買點區間": buy_rng, "目標賣點": sell_rng, "訊號": pat})
         wcharts[lbl] = (df, lbl)
 
     df_watch = pd.DataFrame(rows) if rows else pd.DataFrame(columns=WCOLS)
