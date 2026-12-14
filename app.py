@@ -497,7 +497,7 @@ def render_chart(df, title):
     atr_v = float(calc_atr(df, 14).iloc[-1]) if len(df) >= 15 else float(df["Close"].iloc[-1]) * 0.025
     atr_pct = (atr_v / max(float(df["Close"].iloc[-1]), 1e-6)) if not pd.isna(atr_v) else 0.025
     base_zz = min(max(atr_pct * 3.2, 0.04), 0.14)
-    view_start = d.index[0]
+    view_start = df.index[-lb]
 
     for lookback, scale, lvl_tag in w_scales:
         if len(df) < max(lookback // 2, 40):
