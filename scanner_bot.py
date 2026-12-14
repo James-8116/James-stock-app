@@ -1,4 +1,5 @@
 import os, sys, time, json, base64, requests
+from concurrent.futures import ThreadPoolExecutor
 import yfinance as yf
 import pandas as pd
 import numpy as np
@@ -112,6 +113,31 @@ def _swings(df, kind):
     if kind == "W":
         return float(a.min()), float(b.min()), win.loc[a.idxmin():b.idxmin()]
     return float(a.max()), float(b.max()), win.loc[a.idxmax():b.idxmax()]
+
+
+def _zigzag(w_df, zz):
+    """ATR 動態轉折（轉折幅度 zz）：回傳 (pivots, trend, last_p, last_i)；pivots 元素為 (H/L, 位置, 價格)。改用 list 取值，結果與逐筆 iloc 完全相同"""
+    hi_a, lo_a = w_df["High"].to_numpy(dtype=float).tolist(), w_df["Low"].to_numpy(dtype=float).tolist()
+    pivots = []
+    trend_w, last_p, last_i = 0, float(w_df["Close"].iloc[0]), 0
+    for idx_w in range(1, len(hi_a)):
+        hi_w, lo_w = hi_a[idx_w], lo_a[idx_w]
+        if trend_w == 0:
+            if hi_w >= last_p * (1 + zz):
+                pivots.append(("L", last_i, last_p)); trend_w, last_p, last_i = 1, hi_w, idx_w
+            elif lo_w <= last_p * (1 - zz):
+                pivots.append(("H", last_i, last_p)); trend_w, last_p, last_i = -1, lo_w, idx_w
+        elif trend_w == 1:
+            if hi_w > last_p:
+                last_p, last_i = hi_w, idx_w
+            elif lo_w <= last_p * (1 - zz):
+                pivots.append(("H", last_i, last_p)); trend_w, last_p, last_i = -1, lo_w, idx_w
+        else:
+            if lo_w < last_p:
+                last_p, last_i = lo_w, idx_w
+            elif hi_w >= last_p * (1 + zz):
+                pivots.append(("L", last_i, last_p)); trend_w, last_p, last_i = 1, hi_w, idx_w
+    return pivots, trend_w, last_p, last_i
 
 
 def detect_patterns(df, strict=False):
@@ -230,25 +256,7 @@ def detect_patterns(df, strict=False):
                 continue
             zz = max(base_zz * scale, 0.03)
             w_df = df.iloc[-int(lookback):-1]
-            pivots = []
-            trend_w, last_p, last_i = 0, float(w_df["Close"].iloc[0]), 0
-            for idx_w in range(1, len(w_df)):
-                hi_w, lo_w = float(w_df["High"].iloc[idx_w]), float(w_df["Low"].iloc[idx_w])
-                if trend_w == 0:
-                    if hi_w >= last_p * (1 + zz):
-                        pivots.append(("L", last_i, last_p)); trend_w, last_p, last_i = 1, hi_w, idx_w
-                    elif lo_w <= last_p * (1 - zz):
-                        pivots.append(("H", last_i, last_p)); trend_w, last_p, last_i = -1, lo_w, idx_w
-                elif trend_w == 1:
-                    if hi_w > last_p:
-                        last_p, last_i = hi_w, idx_w
-                    elif lo_w <= last_p * (1 - zz):
-                        pivots.append(("H", last_i, last_p)); trend_w, last_p, last_i = -1, lo_w, idx_w
-                else:
-                    if lo_w < last_p:
-                        last_p, last_i = lo_w, idx_w
-                    elif hi_w >= last_p * (1 + zz):
-                        pivots.append(("L", last_i, last_p)); trend_w, last_p, last_i = 1, hi_w, idx_w
+            pivots, trend_w, last_p, last_i = _zigzag(w_df, zz)
 
             if len(pivots) >= 4:
                 p0, p1, p2, p3 = pivots[-4], pivots[-3], pivots[-2], pivots[-1]
@@ -518,9 +526,12 @@ def scan_stock(df, info, is_bear, min_vol=None, min_price=None):
 def pick_top(groups, is_bear):
     """各引擎取前 12 → 加入法人買賣超調整分數 → 空頭僅留法人買超 → 各取前 5"""
     top = [sorted(g, key=lambda i: i["sk"], reverse=True)[:R["cand_top"]] for g in groups]
+    _cands = [x for grp in top for x in grp]
+    with ThreadPoolExecutor(max_workers=8) as ex:  # 法人資料逐檔 HTTP 改並行，順序與結果不變
+        for x, n in zip(_cands, ex.map(lambda x: inst_5d(x["id"]), _cands)):
+            x["net"] = n
     for grp in top:
         for x in grp:
-            x["net"] = inst_5d(x["id"])
             x["sk"] += min(x["net"] / 50.0, 60.0) if x["net"] > 0 else (-25.0 if x["net"] < 0 else 0)
     if is_bear and FINMIND_TOKEN:
         top = [[x for x in grp if x["net"] > 0] for grp in top]
