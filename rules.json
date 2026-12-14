@@ -1,10 +1,11 @@
 {
   "_說明": [
-    "台股三引擎系統共用規則檔：app.py、scanner_bot.py、webhook_bot.py 啟動時都會讀取本檔（需與程式放在同一資料夾）。",
+    "台股三引擎系統共用規則檔：app1203.py、scanner_bot1203.py、webhook_bot1202.py 啟動時都會讀取本檔（需與程式放在同一資料夾）。",
     "讀取順序：先取 common（三支共用），再用各檔區塊（app / scanner / webhook）覆寫。要統一某個數字，刪掉該檔區塊裡的那一行即可。",
     "百分比一律寫成小數（0.065 代表 6.5%）。找不到本檔或某欄位格式錯誤時，程式會改用內建預設值並在 log 印出警告。",
     "未列入本檔的條件（型態細節、月線出場最小獲利、SuperTrend 參數等）仍寫在程式內。",
-    "app 的回測滑桿有固定範圍：固定停利 6~18%、收盤停損 4~10%、月線乖離 5~15%、RSI 25~40，設定值超出範圍會讓看板報錯。"
+    "app 的回測滑桿有固定範圍：固定停利 6~18%、收盤停損 4~10%、月線乖離 5~15%、RSI 25~40，設定值超出範圍會讓看板報錯。",
+    "保本門檻 6.5/2.5 對 4.5/1.5 的 2 年回測（117 筆）：均報酬 +1.02% 對 +0.75%、總報酬 118.9% 對 88.2%、勝率 62.4% 對 65.8%，故統一採 6.5/2.5。"
   ],
   "common": {
     "be_trigger": 0.065,
@@ -14,27 +15,21 @@
     "disaster_stop": 0.105,
     "max_hold": 18,
     "fee": 0.00585,
-    "a_shadow_live": 0.40,
+    "a_shadow_live": 0.4,
     "a_shadow_bt": 0.45,
     "c_rsi": 30,
     "c_rsi_bear": 28,
-    "c_bias": 0.10,
+    "c_bias": 0.1,
     "min_vol": 1000,
     "min_price": 20,
     "cand_top": 12,
     "top_n": 5,
-    "max_watchlist": 15,
-    "wave_short_days": 140,
-    "wave_short_scale": 0.65,
-    "wave_long_days": 480,
-    "wave_long_scale": 1.15
+    "max_watchlist": 15
   },
   "app": {},
   "scanner": {},
   "webhook": {
-    "_備註": "以下三項與 app / scanner 刻意保持不同（維持改版前行為）；要統一就刪除這三行。",
-    "be_trigger": 0.045,
-    "be_lock": 0.015,
-    "a_shadow_live": 0.45
+    "a_shadow_live": 0.45,
+    "_備註": "保本門檻已統一為 common（+6.5% 啟動／鎖利 +2.5%）；以下 a_shadow_live 仍刻意與 app / scanner 不同，要統一就刪除這一行。"
   }
 }
