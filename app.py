@@ -925,7 +925,36 @@ with st.sidebar:
             (w_short_d, w_short_s, "中短"),
             (w_long_d, w_long_s, "大浪"),
         )
- 
+        if st.button("💾 儲存波浪設定至雲端", use_container_width=True):
+            if GH_TOKEN and GH_REPO:
+                try:
+                    import base64
+                    gh_host = "api." + "github.com"
+                    url = f"https://{gh_host}/repos/{GH_REPO}/contents/rules.json"
+                    hdr = {"Authorization": f"token {GH_TOKEN}", "Accept": "application/vnd.github.v3+json"}
+                    res = requests.get(url, headers=hdr, timeout=10).json()
+                    cfg_data = json.loads(base64.b64decode(res["content"]).decode("utf-8"))
+                    cfg_data.setdefault("common", {}).update({
+                        "wave_short_days": int(w_short_d),
+                        "wave_short_scale": round(float(w_short_s), 2),
+                        "wave_long_days": int(w_long_d),
+                        "wave_long_scale": round(float(w_long_s), 2),
+                    })
+                    new_b64 = base64.b64encode(json.dumps(cfg_data, ensure_ascii=False, indent=2).encode("utf-8")).decode("utf-8")
+                    put_r = requests.put(url, headers=hdr, json={
+                        "message": f"Update wave params: {w_short_d}d/{w_long_d}d",
+                        "content": new_b64,
+                        "sha": res["sha"]
+                    }, timeout=10)
+                    if put_r.status_code in (200, 201):
+                        st.success("✅ 已同步寫入 rules.json！三引擎全面套用")
+                    else:
+                        st.error(f"寫入失敗：{put_r.status_code}")
+                except Exception as e:
+                    st.error(f"雲端同步錯誤：{e}")
+            else:
+                st.warning("尚未設定 GH_TOKEN / GH_REPO")
+
     if not FINMIND_TOKEN:
         FINMIND_TOKEN = st.text_input("FinMind Token (選填)", type="password")
     if GH_TOKEN and GH_REPO:
