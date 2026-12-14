@@ -505,6 +505,7 @@ def render_chart(df, title):
     base_zz = min(max(atr_pct * 3.2, 0.04), 0.14)
     view_start = df.index[-lb]
     fib_hi, fib_lo, fib_tag = hw, lw, ""  # 預設用畫面高低點，若有抓到波浪轉折則自動覆蓋
+    labeled = set()  # 已標過字的 (日期, H/L)：中短浪與大浪轉折點落在同一根 K 棒時，只標一次避免文字疊在一起
 
     for lookback, scale, lvl_tag in w_scales:
         if len(df) < max(lookback // 2, 40):
@@ -520,15 +521,20 @@ def render_chart(df, title):
             fib_hi, fib_lo = max(p_prev, p_last), min(p_prev, p_last)
             fib_tag = f"[{lvl_tag}] "
 
-        vis_piv = [(w_df.index[i].strftime("%m/%d"), p, f"{t}{idx+1}") for idx, (t, i, p) in enumerate(pivots) if w_df.index[i] >= view_start]
+        vis_piv = []
+        for t, i, p in pivots:
+            if w_df.index[i] >= view_start:
+                d_str = w_df.index[i].strftime("%m/%d")
+                vis_piv.append((d_str, p, t, "" if (d_str, t) in labeled else t))
+                labeled.add((d_str, t))
         if len(vis_piv) >= 2:
             w_color = "#7C3AED" if lvl_tag == "中短" else "#D97706"
             fig.add_trace(go.Scatter(
                 x=[x[0] for x in vis_piv],
                 y=[x[1] for x in vis_piv],
                 mode="lines+markers+text",
-                text=[x[2] for x in vis_piv],
-                textposition=["top center" if x[2].startswith("H") else "bottom center" for x in vis_piv],
+                text=[x[3] for x in vis_piv],
+                textposition=["top center" if x[2] == "H" else "bottom center" for x in vis_piv],
                 textfont=dict(size=9, color=w_color),
                 line=dict(color=w_color, width=1.8, dash="dot"),
                 marker=dict(size=6, color=w_color),
