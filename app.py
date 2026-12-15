@@ -587,12 +587,11 @@ def render_chart(df, title):
         fig,
         use_container_width=True,
         config={
-            "displayModeBar": True,
+            "scrollZoom": True,
+            "displayModeBar": False,
             "displaylogo": False,
-            "modeBarButtonsToRemove": ["select2d", "lasso2d", "autoScale2d", "toImage"],
         },
     )
-
 
 # ================= 資料來源 =================
 @st.cache_data(ttl=30)
