@@ -749,12 +749,20 @@ def volume_factor(day, now):
 
 
 def merge_live(df, q):
-    """把即時報價併入日K：交易日已有一根就更新，沒有就新增（日期以報價為準，假日不會多一根）"""
-    p, y = q["price"], q["yesterday"]
-    o, h, l, v = q["open"] or p, q["high"] or p, q["low"] or p, q["volume"]
-    day = q["date"] or (datetime.now(timezone.utc) + timedelta(hours=8)).strftime("%Y-%m-%d")
+    """把即時報價併入日K：交易日已有一根就更新，沒有就新增（若報價無效或為 NaN 則安全略過）"""
+    p = q.get("price")
+    if p is None or pd.isna(p) or float(p) <= 0:
+        return df
+    p = float(p)
+    y = q.get("yesterday")
+    y = float(y) if (y is not None and not pd.isna(y) and float(y) > 0) else None
+    o = float(q["open"]) if (q.get("open") and not pd.isna(q["open"])) else p
+    h = float(q["high"]) if (q.get("high") and not pd.isna(q["high"])) else p
+    l = float(q["low"]) if (q.get("low") and not pd.isna(q["low"])) else p
+    v = q.get("volume")
+    day = q.get("date") or (datetime.now(timezone.utc) + timedelta(hours=8)).strftime("%Y-%m-%d")
     df, loc = df.copy(), df.columns.get_loc
-    v = int(round(v * volume_factor(day, datetime.now(timezone.utc) + timedelta(hours=8)))) if v else v  # 盤中量推估為全日量
+    v = int(round(v * volume_factor(day, datetime.now(timezone.utc) + timedelta(hours=8)))) if (v and not pd.isna(v)) else v
     if df.index[-1].strftime("%Y-%m-%d") == day:
         df.iloc[-1, loc("Close")] = p
         df.iloc[-1, loc("High")] = max(float(df["High"].iloc[-1]), h)
@@ -772,7 +780,6 @@ def merge_live(df, q):
     if y and len(df) >= 2:
         df.iloc[-2, loc("Close")] = y
     return df
-
 
 # ================= 三引擎選股（單檔評估）=================
 def scan_stock(df, info, is_bear, min_vol, min_price, only_pat):
