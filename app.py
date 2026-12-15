@@ -1248,16 +1248,29 @@ with t3:
         stat = (f"🚨賣訊({'/'.join(stags)})" if stags else "🟢ST剛翻綠" if st_flip else "⚠️破0.786" if cc < f7
                 else "🔻季線下" if cc < m60 else "🧲超賣" if rsi <= 30 else "🟢守穩")
 
-        # 動態計算明確的「買點區間」與「目標賣點」
+        # 動態計算明確的「買點區間」與「目標賣點」（破底股自動改用 ATR 通道＋波浪測距估算低接買點）
+        m120 = float(df["Close"].rolling(120).mean().iloc[-1]) if len(df) >= 120 else None
+        m240 = float(df["Close"].rolling(240).mean().iloc[-1]) if len(df) >= 240 else None
+        atr_v = float(calc_atr(df, 14).iloc[-1]) if len(df) >= 15 else cc * 0.025
+        atr_v = cc * 0.025 if pd.isna(atr_v) else atr_v
+
         if cc >= m20 and st_dir == 1:
             sup_b = max(m5, st_val) if max(m5, st_val) <= cc * 1.01 else m20
             buy_rng = f"{sup_b * 0.995:.1f}~{sup_b * 1.008:.1f}"
             tgt_p = max(h20, cc * 1.065)
             sell_rng = f"前高 {tgt_p:.1f} / 守ST({st_val:.1f})"
         else:
-            cands = [x for x in (f6, m60, f7) if x <= cc * 1.02]
-            sup_b = max(cands) if cands else f7
-            buy_rng = f"{sup_b * 0.99:.1f}~{sup_b * 1.005:.1f}"
+            all_sups = [x for x in (f6, m60, f7, m120, m240, l60) if x is not None and not pd.isna(x) and x > 0]
+            below_sups = [x for x in all_sups if x <= cc * 1.002]
+            if below_sups:
+                sup_b = max(below_sups)
+                buy_rng = f"{sup_b * 0.99:.1f}~{sup_b * 1.002:.1f}"
+            else:
+                fib_ext127 = h60 - (h60 - l60) * 1.272
+                atr_chan = m20 - atr_v * 2.5
+                est_low = max(min(fib_ext127, atr_chan, cc * 0.985), cc * 0.91)
+                est_high = max(min(max(fib_ext127, atr_chan), cc * 0.992), est_low * 1.012)
+                buy_rng = f"⚡測距 {est_low:.1f}~{est_high:.1f}"
             res_p = m20 if cc < m20 else (st_val if st_dir == -1 else h20)
             sell_rng = f"觸月線({res_p:.1f})落袋" if cc < m20 else f"壓力 {res_p:.1f} 落袋"
 
