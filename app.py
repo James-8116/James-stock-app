@@ -1325,6 +1325,9 @@ with t3:
                 st.toast("⚠️ 找不到該代號或資料不足")
 
         # 表格：左側支援「多選勾選刪除」，點擊「股票」儲存格直接切換下方 K 線圖
+    _fit_w = lambda col: min(max(
+         max([sum(2 if ord(ch) > 127 else 1 for ch in str(v)) for v in [col] + df_watch[col].tolist()]) * 8 + 24,
+         75), 260)
         sel_event = st.dataframe(
             df_watch,
             use_container_width=True,
@@ -1332,9 +1335,6 @@ with t3:
             height=420,
             on_select="rerun",
             selection_mode=["multi-row", "single-cell"],
-            _fit_w = lambda col: min(max(
-                max([sum(2 if ord(ch) > 127 else 1 for ch in str(v)) for v in [col] + df_watch[col].tolist()]) * 8 + 24,
-                75), 260)
             column_config={
                 c_name: st.column_config.TextColumn(c_name, width=_fit_w(c_name), pinned=(c_name == "股票"))
                 for c_name in WCOLS
