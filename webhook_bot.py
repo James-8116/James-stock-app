@@ -209,6 +209,23 @@ def check_inst_buy_5d(stock_id):
         pass
     return None
 
+def fmt_tick(p, is_etf=False):
+    """依台股真實升降單位對齊並格式化價格（千金股 5 元整數、500~1000 元整數、50~500 元 1 位小數、50 元以下 2 位小數）"""
+    if p is None or pd.isna(p) or p <= 0:
+        return "—"
+    if is_etf:
+        step = 0.01 if p < 50 else 0.05
+        return f"{round(round(p / step) * step, 2):.2f}"
+    if p >= 1000:
+        return f"{int(round(p / 5.0) * 5)}"
+    if p >= 500:
+        return f"{int(round(p))}"
+    if p >= 100:
+        return f"{round(p * 2) / 2:.1f}"
+    if p >= 50:
+        return f"{round(p, 1):.1f}"
+    step = 0.01 if p < 10 else 0.05
+    return f"{round(round(p / step) * step, 2):.2f}"
 
 def calculate_rsi(series, period=14):
     d = series.diff()
@@ -611,9 +628,12 @@ def analyze_single_stock_v6(stock_id, include_backtest=True, include_inst=True, 
         else:
             bt_label = "近 2 年無完全吻合之波段訊號"
 
+    is_etf = stock_id.startswith("00")
+    ft = lambda v: fmt_tick(v, is_etf)
+
     pat_suffix = f"（型態：{'、'.join(buy_tags)}）" if buy_tags else ""
-    take_profit = f"觸月線 {ma20:.1f} 元落袋；或漲逾 {be_trigger:.1f} (+{BE_PCT}%) 守 5日線 ({trail_5ma:.1f})"
-    close_stop_txt = f"收盤價跌破 {close_stop:.1f} 元 (-{STOP_PCT}%) 停損"
+    take_profit = f"觸月線 {ft(ma20)} 元落袋；或漲逾 {ft(be_trigger)} (+{BE_PCT}%) 守 5日線 ({ft(trail_5ma)})"
+    close_stop_txt = f"收盤價跌破 {ft(close_stop)} 元 (-{STOP_PCT}%) 停損"
 
     if sell_tags:
         mode, short_tag = "WAIT", "⚠️做頭警示"
@@ -621,64 +641,64 @@ def analyze_single_stock_v6(stock_id, include_backtest=True, include_inst=True, 
                      if lv is not None and not pd.isna(lv) and 0 < lv <= curr_c * 0.995]
         if warn_sups:
             w_p, w_nm = max(warn_sups)
-            warn_buy_txt = f"{w_nm} {w_p:.1f} 元"
+            warn_buy_txt = f"{w_nm} {ft(w_p)} 元"
         else:
             tr = pd.concat([df["High"] - df["Low"], (df["High"] - close.shift(1)).abs(), (df["Low"] - close.shift(1)).abs()], axis=1).max(axis=1)
             atr_v = float(tr.rolling(14).mean().iloc[-1]) if len(df) >= 15 else curr_c * 0.025
             atr_v = curr_c * 0.025 if pd.isna(atr_v) else atr_v
             est_p = max(min(h60 - swing * 1.272, ma20 - atr_v * 2.5, curr_c * 0.985), curr_c * 0.91)
-            warn_buy_txt = f"AI動態測距 {est_p:.1f} 元"
+            warn_buy_txt = f"AI動態測距 {ft(est_p)} 元"
         res_tgt = ma20 if curr_c < ma20 else prev_20d_high
         action_summary = f"⚠️ 警示：偵測到【{'、'.join(sell_tags)}】做頭轉弱訊號，建議觀望或減碼！"
         buy_advice = f"暫停追高，靜待回測 {warn_buy_txt}止跌"
-        sell_advice = f"若持有，反彈不過{'月線' if curr_c < ma20 else '前高'} {res_tgt:.1f} 元建議獲利了結"
-        stop_advice = f"收盤跌破 {close_stop:.1f} 元嚴格停損"
+        sell_advice = f"若持有，反彈不過{'月線' if curr_c < ma20 else '前高'} {ft(res_tgt)} 元建議獲利了結"
+        stop_advice = f"收盤跌破 {ft(close_stop)} 元嚴格停損"
     elif is_v6_pass:
         mode, short_tag = "BREAKOUT", "🚀順勢突破"
         action_summary = f"🚀 符合順勢突破買點！{pat_suffix}多頭點火可順勢進場。"
-        buy_advice = f"{curr_c * 0.995:.1f} ~ {curr_c * 1.01:.1f} 元（突破確認區）"
-        sell_advice = f"漲逾 {be_trigger:.1f} (+{BE_PCT}%) 啟動保本，沿 5日線 ({trail_5ma:.1f}) 抱波段"
+        buy_advice = f"{ft(curr_c * 0.995)} ~ {ft(curr_c * 1.01)} 元（突破確認區）"
+        sell_advice = f"漲逾 {ft(be_trigger)} (+{BE_PCT}%) 啟動保本，沿 5日線 ({ft(trail_5ma)}) 抱波段"
         stop_advice = f"{close_stop_txt}（防盤中洗盤）"
     elif is_left_buy_ready:
         mode, short_tag = "LEFT_BUY", "🧲超跌低接"
         sup_lvl = "年線 240MA" if near_ma240 else ("半年線 120MA" if near_ma120 else "Fib 0.786 深水區")
         action_summary = f"🧲 觸及 {sup_lvl} 且站上 5 日線＋RSI 勾頭確認止跌！{pat_suffix}"
-        buy_advice = f"{curr_c * 0.985:.1f} ~ {curr_c:.1f} 元（分批左側低接）"
+        buy_advice = f"{ft(curr_c * 0.985)} ~ {ft(curr_c)} 元（分批左側低接）"
         sell_advice = take_profit
         stop_advice = f"{close_stop_txt}（盤中極端 -{DIS_PCT}% 保護）"
     elif is_rebound_ready:
         mode, short_tag = "REBOUND", "📐黃金反彈"
         hit_lvl = "0.618 黃金深水區" if near_fib618 else "0.500 半山腰支撐"
         action_summary = f"📐 觸及 {hit_lvl} 且季線向上、RSI 勾頭止跌！{pat_suffix}"
-        buy_advice = f"{curr_l:.1f} ~ {curr_c:.1f} 元（貼近黃金支撐低接）"
+        buy_advice = f"{ft(curr_l)} ~ {ft(curr_c)} 元（貼近黃金支撐低接）"
         sell_advice = take_profit
-        stop_advice = f"收盤價跌破 {max(fib786, close_stop):.1f} 元停損；空手跌破站回可抓破底翻"
+        stop_advice = f"收盤價跌破 {ft(max(fib786, close_stop))} 元停損；空手跌破站回可抓破底翻"
     else:
         mode, short_tag = "WAIT", "⏳觀望"
         if curr_c > fib500:
-            next_fib_txt, reb_stop = f"0.500 支撐 {fib500:.1f} 元", fib618
+            next_fib_txt, reb_stop = f"0.500 支撐 {ft(fib500)} 元", fib618
         elif curr_c > fib618:
-            next_fib_txt, reb_stop = f"0.618 支撐 {fib618:.1f} 元", fib786
+            next_fib_txt, reb_stop = f"0.618 支撐 {ft(fib618)} 元", fib786
         elif curr_c > fib786:
-            next_fib_txt, reb_stop = f"0.786 極限支撐 {fib786:.1f} 元（等站上 5日線 {ma5:.1f}）", close_stop
+            next_fib_txt, reb_stop = f"0.786 極限支撐 {ft(fib786)} 元（等站上 5日線 {ft(ma5)}）", close_stop
         else:
             deep_sups = [(lv, nm) for lv, nm in ((ma120, "半年線"), (ma240, "年線"), (l60, "60日低"))
                          if lv is not None and not pd.isna(lv) and 0 < lv <= curr_c * 0.995]
             if deep_sups:
                 sup_p, sup_nm = max(deep_sups)
-                next_fib_txt = f"{sup_nm}支撐 {sup_p:.1f} 元"
+                next_fib_txt = f"{sup_nm}支撐 {ft(sup_p)} 元"
             else:
                 tr = pd.concat([df["High"] - df["Low"], (df["High"] - close.shift(1)).abs(), (df["Low"] - close.shift(1)).abs()], axis=1).max(axis=1)
                 atr_v = float(tr.rolling(14).mean().iloc[-1]) if len(df) >= 15 else curr_c * 0.025
                 atr_v = curr_c * 0.025 if pd.isna(atr_v) else atr_v
                 est_p = max(min(h60 - swing * 1.272, ma20 - atr_v * 2.5, curr_c * 0.985), curr_c * 0.91)
-                next_fib_txt = f"AI動態測距 {est_p:.1f} 元"
+                next_fib_txt = f"AI動態測距 {ft(est_p)} 元"
             reb_stop = close_stop
         action_summary = f"⏳ 尚未滿足止跌／突破共振條件，建議耐心等待。{pat_suffix}"
-        buy_advice = f"低接等 {next_fib_txt}；追強等站上 {prev_20d_high:.1f} 元"
+        buy_advice = f"低接等 {next_fib_txt}；追強等站上 {ft(prev_20d_high)} 元"
         res_tgt = ma20 if curr_c < ma20 else prev_20d_high
-        sell_advice = f"若持有，觸及{'月線' if curr_c < ma20 else '前高壓力'} {res_tgt:.1f} 元可先分批落袋"
-        stop_advice = f"收盤價跌破 {reb_stop:.1f} 元停損（防盤中下影線洗盤）"
+        sell_advice = f"若持有，觸及{'月線' if curr_c < ma20 else '前高壓力'} {ft(res_tgt)} 元可先分批落袋"
+        stop_advice = f"收盤價跌破 {ft(reb_stop)} 元停損（防盤中下影線洗盤）"
     res = {
         "id": stock_id, "name": name, "inst_5d": inst_5d, "mode": mode, "short_tag": short_tag, "is_live": is_live,
         "close": curr_c, "pct": pct_chg, "rsi": rsi, "vol_ratio": vol_ratio, "box_range": box_range,
@@ -727,14 +747,16 @@ def build_stock_reply_card(s, in_watchlist=False):
     else:
         inst_color, inst_text = "#475569", "近5日三大法人：盤後更新中"
     ck = lambda ok: "✅" if ok else "❌"
-    ma240_txt = f"{s['ma240']:.1f}" if (s["ma240"] is not None and not pd.isna(s["ma240"])) else "—"
     sid = s["id"]
+    is_etf = sid.startswith("00")
+    ft = lambda v: fmt_tick(v, is_etf)
+    ma240_txt = ft(s["ma240"])
     wl_btn = msg_btn("➖ 移出自選股" if in_watchlist else "➕ 加入自選股", f"刪除 {sid}" if in_watchlist else f"新增 {sid}",
                      style="secondary" if in_watchlist else "primary", color="#64748B" if in_watchlist else "#0F766E")
-    fib = lambda lbl, k, col: T(f"{lbl}\n{s[k]:.1f}", "xs", color=col, weight="bold", align="center", wrap=True)
+    fib = lambda lbl, k, col: T(f"{lbl}\n{ft(s[k])}", "xs", color=col, weight="bold", align="center", wrap=True)
     cond = lambda i, txt, m="xs": T(f"{ck(s[f'c{i}'])} {txt}", margin=m, color="#334155", wrap=True)
-    _bm = re.search(r"([0-9]+\.[0-9]+)\s*元", s.get("buy_advice", ""))
-    _sm = re.search(r"([0-9]+\.[0-9]+)\s*元", s.get("sell_advice", ""))
+    _bm = re.search(r"([0-9]+(?:\.[0-9]+)?)\s*元", s.get("buy_advice", ""))
+    _sm = re.search(r"([0-9]+(?:\.[0-9]+)?)\s*元", s.get("sell_advice", ""))
     low_str = f"{_bm.group(1)}元" if _bm else "-"
     high_str = f"{_sm.group(1)}元" if _sm else "-"
 
@@ -743,7 +765,7 @@ def build_stock_reply_card(s, in_watchlist=False):
         "header": BOX([
             T(status_title, color=title_color, weight="bold"),
             T(f"{sid} {s['name']}", "xxl", color="#FFFFFF", weight="bold", margin="xs"),
-            T(f"{price_tag}：{s['close']:.2f} ({'+' if s['pct'] >= 0 else ''}{s['pct']:.2f}%)",
+            T(f"{price_tag}：{ft(s['close'])} ({'+' if s['pct'] >= 0 else ''}{s['pct']:.2f}%)",
               "sm", color="#FFD166", weight="bold", margin="xs"),
             T(f"🟢 低接：{low_str}  ｜  🔴 賣出：{high_str}",
               "sm", color="#FFFFFF", weight="bold", margin="xs", wrap=True),
@@ -761,7 +783,7 @@ def build_stock_reply_card(s, in_watchlist=False):
             {"type": "separator", "margin": "md"},
             BOX([fib("Fib 0.500", "fib500", "#334155"), fib("Fib 0.618", "fib618", "#0F766E"), fib("Fib 0.786", "fib786", "#B91C1C")],
                 "horizontal", margin="md", backgroundColor="#F1F5F9", paddingAll="8px", cornerRadius="6px"),
-            BOX([T(f"半年線 120MA：{s['ma120']:.1f}", "xs", color="#6D28D9", weight="bold", align="center"),
+            BOX([T(f"半年線 120MA：{ft(s['ma120'])}", "xs", color="#6D28D9", weight="bold", align="center"),
                  T(f"年線 240MA：{ma240_txt}", "xs", color="#475569", weight="bold", align="center")],
                 "horizontal", margin="xs", backgroundColor="#F8FAFC", paddingAll="6px", cornerRadius="6px"),
             {"type": "separator", "margin": "lg"},
@@ -769,7 +791,7 @@ def build_stock_reply_card(s, in_watchlist=False):
             cond(1, f"四線多頭＋季線斜率 ({s['ma60_slope']:+.1f}% / 乖離 {s['ma60_bias']:.1f}%)", "sm"),
             cond(2, f"箱型壓縮 ({s['box_range']:.1f}%<=9.5%) 或旗型/W底"),
             cond(3, "實體飽滿紅K防隔日沖 (漲幅1.8~9%)"),
-            cond(4, f"突破20日高 {s['break_lvl']:.1f} ＋ 出量 ({s['vol_ratio']:.1f}x)"),
+            cond(4, f"突破20日高 {ft(s['break_lvl'])} ＋ 出量 ({s['vol_ratio']:.1f}x)"),
         ], paddingAll="16px"),
         "footer": BOX([wl_btn, msg_btn("📋 掃描自選股", "掃描", style="secondary")], "horizontal", spacing="sm", paddingAll="12px"),
     }
