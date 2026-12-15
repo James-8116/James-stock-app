@@ -677,7 +677,7 @@ def collect_alerts(code, df, name, is_bear):
 
 
 def price_targets(df):
-    """與 webhook 單股卡同一套：低接目標價＝收盤價下方（至少 -1%）最近的支撐；高出目標價＝收盤價上方（至少 +2%）最近的壓力 → (低接, 高出)，各為 (價位, 名稱) 或 None"""
+    """與看板同一套：低接目標價＝收盤價下方最近的支撐（若破底則自動改用 ATR 通道＋Fib 1.272 動態測距）；高出目標價＝收盤價上方最近的壓力 → (低接, 高出)"""
     cl, hi, lo = df["Close"], df["High"], df["Low"]
     c = float(cl.iloc[-1])
     ma = lambda p: float(cl.rolling(p).mean().iloc[-1]) if len(df) >= p else None
@@ -688,9 +688,20 @@ def price_targets(df):
               ("近20日高", float(cl.iloc[-21:-1].max())), ("近60日高", h60), ("近60日低", l60)]
     ok = [(v, n) for n, v in levels if v is not None and not pd.isna(v) and v > 0]
     below, above = [x for x in ok if x[0] < c * 0.99], [x for x in ok if x[0] > c * 1.02]
-    return (max(below) if below else None), (min(above) if above else None)
 
+    if below:
+        low_t = max(below)
+    else:
+        # 破底無近期支撐時，自動啟用 AI 動態測距（Fib 1.272 延伸 vs 月線 - 2.5x ATR）
+        atr_v = float(calc_atr(df, 14).iloc[-1]) if len(df) >= 15 else c * 0.025
+        atr_v = c * 0.025 if pd.isna(atr_v) else atr_v
+        m20 = ma(20) or c
+        fib_ext127 = h60 - sw * 1.272
+        atr_chan = m20 - atr_v * 2.5
+        est_p = max(min(fib_ext127, atr_chan, c * 0.985), c * 0.91)
+        low_t = (est_p, "AI動態測距")
 
+    return low_t, (min(above) if above else None)
 def touch_alerts(df_done, q):
     """盤中到價提醒：目標價用「已收盤的日K」算（當天不會變動，才能一天只提醒一次），再拿即時報價比對。
     低接：盤中低點碰到目標價 +0.5% 以內，且現價還沒跌破目標價 -3%（跌太深視為支撐失守，不提醒）；高出：盤中高點到達目標價 -0.5%"""
