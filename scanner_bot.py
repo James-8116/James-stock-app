@@ -491,13 +491,10 @@ def scan_stock(df, info, is_bear, min_vol=None, min_price=None):
         ptags.insert(0, "🟢ST翻綠")
         pbonus += 35
     pstr = " ".join(ptags)
-    is_etf = info["id"].startswith("00")
-    ft = lambda v: fmt_tick(v, is_etf)
-
     box_r = (float(hi.iloc[-6:-1].max()) - float(lo.iloc[-6:-1].min())) / max(float(lo.iloc[-6:-1].min()), 1e-6)
     near = lambda lv, tol: abs(cc - lv) / lv <= tol or abs(clow - lv) / lv <= tol
-    base = {"id": info["id"], "name": info["name"], "pat": pstr, "pstr": f"{ft(cc)} ({pct:+.1f}%)"}
-    lock = f"{LOCK_TXT}{ft(cc * LOCK_M)}"
+    base = {"id": info["id"], "name": info["name"], "pat": pstr, "pstr": f"{cc:.1f} ({pct:+.1f}%)"}
+    lock = f"{LOCK_TXT}{cc * LOCK_M:.1f}"
     a = b = c_ = None
 
     # 引擎 A：SuperTrend 與均線型態雙軌順勢突破（含波浪第3浪主升、一陽穿三線獨立入選）
@@ -509,8 +506,8 @@ def scan_stock(df, info, is_bear, min_vol=None, min_price=None):
     if ((cond_a1 or cond_a2) and cc > co and (ch - cc) <= (cc - co) * R["a_shadow_live"] and 1.5 <= pct <= 9.5 and 48 <= rsi <= 80) or (cond_a_wave and cc > co):
         dyn_stop = min(cc * 0.975, max(cc * STOP_M, st_val))
         sig_a = "🌊第3浪主升" if "🌊第3浪主升" in pstr else ("一陽穿三線" if "一陽穿三線" in pstr else ("ST翻綠爆量" if cond_a2 and not cond_a1 else "主升突破"))
-        a = {**base, "buy": f"{ft(cc * 0.995)}~{ft(cc * 1.01)}", "sell": f"{lock}｜守ST({ft(st_val)})/5日({ft(m5)})",
-             "stop": f"收盤破 {ft(dyn_stop)} ({(dyn_stop - cc) / cc * 100:.1f}%)",
+        a = {**base, "buy": f"{cc * 0.995:.1f}~{cc * 1.01:.1f}", "sell": f"{lock}｜守ST({st_val:.1f})/5日({m5:.1f})",
+             "stop": f"收盤破 {dyn_stop:.1f} ({(dyn_stop - cc) / cc * 100:.1f}%)",
              "note": f"{sig_a}/量{vr:.1f}x",
              "sk": pbonus + vr * 10 + (20 if cond_a2 else 0)}
 
@@ -526,8 +523,8 @@ def scan_stock(df, info, is_bear, min_vol=None, min_price=None):
             base_p = hf if hf else cc
             conf = hf is not None and abs(hf - m60) / m60 <= 0.03
             sig_b = "🌊第4浪低接" if cond_b_wave else ("🔥季線共振" if conf else "📐Fib回測")
-            b = {**base, "buy": f"{ft(base_p * 0.99)}~{ft(base_p * 1.005)}", "sell": f"觸月線({ft(m20)})落袋｜{lock}",
-                 "stop": f"收盤破 {ft(max(f7, cc * STOP_M))} ({STOP_TXT})", "note": sig_b,
+            b = {**base, "buy": f"{base_p * 0.99:.1f}~{base_p * 1.005:.1f}", "sell": f"觸月線({m20:.1f})落袋｜{lock}",
+                 "stop": f"收盤破 {max(f7, cc * STOP_M):.1f} ({STOP_TXT})", "note": sig_b,
                  "sk": pbonus + (100 if conf else 0) + (55 - rsi)}
 
     # 引擎 C：高勝率左側超跌低接（含波浪C浪止跌、島狀反轉獨立入選，放寬空頭限制）
@@ -540,10 +537,9 @@ def scan_stock(df, info, is_bear, min_vol=None, min_price=None):
         rsi_lim = (R["c_rsi_bear"] + 6) if is_bear else (R["c_rsi"] + 5)
         if ((n120 or n240 or nf7) and (rsi <= rsi_lim or b20 <= -(R["c_bias"] * 0.85)) and right_turn) or cond_c_wave:
             stag = "🌊C浪止跌" if "🌊C浪止跌" in pstr else ("島狀反轉" if "島狀反轉" in pstr else ("🧲年線" if n240 else ("🧲半年線" if n120 else "🧲Fib786")))
-            c_ = {**base, "buy": f"{ft(cc * 0.985)}~{ft(cc)}", "sell": f"觸月線({ft(m20)})落袋｜{lock}",
-                  "stop": f"收盤破 {ft(cc * STOP_M)} ({STOP_TXT})", "note": f"{stag}/RSI{rsi:.0f}", "sk": pbonus * 2 + (45 - rsi)}
+            c_ = {**base, "buy": f"{cc * 0.985:.1f}~{cc:.1f}", "sell": f"觸月線({m20:.1f})落袋｜{lock}",
+                  "stop": f"收盤破 {cc * STOP_M:.1f} ({STOP_TXT})", "note": f"{stag}/RSI{rsi:.0f}", "sk": pbonus * 2 + (45 - rsi)}
     return a, b, c_
-
 
 def pick_top(groups, is_bear):
     """各引擎取前 12 → 加入法人買賣超調整分數 → 空頭僅留法人買超 → 各取前 5"""
