@@ -1202,10 +1202,11 @@ with t3:
     c2n = {v["id"]: v["name"] for v in fmap.values()}
     n2c = {v["name"]: v["id"] for v in fmap.values()}
 
+    import re
     def parse_code(txt):
-        s = str(txt or "").strip()
-        d = "".join(c for c in s if c.isdigit())
-        return d[:4] if len(d) >= 4 else n2c.get(s, next((cid for cn, cid in n2c.items() if s and s in cn), ""))
+        s = str(txt or "").strip().upper()
+        m = re.search(r"(?<![0-9A-Za-z])(00\d{3,4}[A-Za-z]?|\d{4})(?![0-9A-Za-z])", s)
+        return m.group(1) if m else n2c.get(s, next((cid for cn, cid in n2c.items() if s and s in cn), ""))
 
     if "wcodes" not in st.session_state:
         if GH_TOKEN and GH_REPO:
@@ -1235,7 +1236,15 @@ with t3:
             vcodes.append(c)
             if c in live:
                 df = merge_live(df, live[c])
-            lbl = f"{c} {c2n.get(c, '')}".strip()
+            sname = c2n.get(c, "")
+            if not sname:
+                try:
+                    import twstock
+                    sname = twstock.codes[c].name if c in twstock.codes else ""
+                except Exception:
+                    pass
+            lbl = f"{c} {sname}".strip()
+
             cc, pc = float(df["Close"].iloc[-1]), float(df["Close"].iloc[-2])
             m5 = float(df["Close"].rolling(5).mean().iloc[-1])
             m20, m60, rsi = float(df["Close"].rolling(20).mean().iloc[-1]), float(df["Close"].rolling(60).mean().iloc[-1]), float(calc_rsi(df["Close"], 14).iloc[-1])
