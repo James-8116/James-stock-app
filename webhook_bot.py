@@ -618,9 +618,21 @@ def analyze_single_stock_v6(stock_id, include_backtest=True, include_inst=True, 
 
     if sell_tags:
         mode, short_tag = "WAIT", "⚠️做頭警示"
+        warn_sups = [(lv, nm) for lv, nm in ((fib618, "Fib 0.618"), (fib786, "Fib 0.786"), (ma120, "半年線"), (ma240, "年線"), (l60, "60日低"))
+                     if lv is not None and not pd.isna(lv) and 0 < lv <= curr_c * 0.995]
+        if warn_sups:
+            w_p, w_nm = max(warn_sups)
+            warn_buy_txt = f"{w_nm} {w_p:.1f} 元"
+        else:
+            tr = pd.concat([df["High"] - df["Low"], (df["High"] - close.shift(1)).abs(), (df["Low"] - close.shift(1)).abs()], axis=1).max(axis=1)
+            atr_v = float(tr.rolling(14).mean().iloc[-1]) if len(df) >= 15 else curr_c * 0.025
+            atr_v = curr_c * 0.025 if pd.isna(atr_v) else atr_v
+            est_p = max(min(h60 - swing * 1.272, ma20 - atr_v * 2.5, curr_c * 0.985), curr_c * 0.91)
+            warn_buy_txt = f"AI動態測距 {est_p:.1f} 元"
+        res_tgt = ma20 if curr_c < ma20 else prev_20d_high
         action_summary = f"⚠️ 警示：偵測到【{'、'.join(sell_tags)}】做頭轉弱訊號，建議觀望或減碼！"
-        buy_advice = f"暫停追高，靜待回測 {fib618:.1f} 元止跌"
-        sell_advice = f"若持有，反彈不過月線 {ma20:.1f} 元建議獲利了結"
+        buy_advice = f"暫停追高，靜待回測 {warn_buy_txt}止跌"
+        sell_advice = f"若持有，反彈不過{'月線' if curr_c < ma20 else '前高'} {res_tgt:.1f} 元建議獲利了結"
         stop_advice = f"收盤跌破 {close_stop:.1f} 元嚴格停損"
     elif is_v6_pass:
         mode, short_tag = "BREAKOUT", "🚀順勢突破"
