@@ -525,7 +525,7 @@ def render_chart(df, title):
     labeled = set()
 
     # <= 120 日顯示「中短浪」波段買賣點；180 日顯示「大浪」波段買賣點（大浪不截斷回溯天數）
-    active_scales = [w_scales[0]] if lb <= 120 else list(w_scales)
+    active_scales = list(w_scales)
     for lookback, scale, lvl_tag in active_scales:
         if len(df) < max(int(lookback) // 2, 40):
             continue
