@@ -599,11 +599,15 @@ def now_tw():
     return datetime.now(TW_TZ)
 
 
+import re
+
+
 def load_watchlist():
-    """讀取同資料夾的 watchlist.json（與看板、LINE 機器人共用的自選股）"""
+    """讀取同資料夾的 watchlist.json（支援 4 碼個股與 00929 等 4~6 碼 ETF）"""
     try:
         with open(WATCHLIST_FILE, encoding="utf-8") as f:
-            return [c for c in dict.fromkeys(str(x) for x in json.load(f)) if len(c) == 4 and c.isdigit()]
+            raw = [str(x).strip().upper() for x in json.load(f)]
+            return [c for c in dict.fromkeys(raw) if re.fullmatch(r"(?:00\d{3,4}[A-Za-z]?|\d{4})", c)]
     except Exception as e:
         print("讀取 watchlist.json 失敗：", e)
         return []
