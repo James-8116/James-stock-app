@@ -607,7 +607,37 @@ def render_chart(df, title):
             "displaylogo": False,
         },
     )
-
+    # 🏦 在 K 線圖下方自動顯示「主力與大戶籌碼面板」
+    sid_match = re.search(r"(\d{4})", str(title))
+    if sid_match and FINMIND_TOKEN:
+        chip = analyze_chips_detail(sid_match.group(1), FINMIND_TOKEN)
+        if chip:
+            pos_pct = int((chip["score"] + 1.0) * 50)
+            st.markdown(f"""
+            <div style="border:1px solid rgba(128,128,128,0.28);border-radius:12px;padding:16px 20px;margin-top:8px;background:rgba(128,128,128,0.05);">
+              <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
+                <div>
+                  <div style="font-size:1.15rem;font-weight:700;">🏦 主力與大戶籌碼追蹤</div>
+                  <div style="font-size:1.0rem;font-weight:700;color:{chip['color']};margin-top:4px;">{chip['verdict']}</div>
+                  <div style="font-size:0.8rem;opacity:0.7;margin-top:2px;">集保最新統計日：{chip['hold_date'] or '近4週'}</div>
+                </div>
+                <div style="min-width:220px;flex:0 1 280px;">
+                  <div style="font-weight:700;color:{chip['color']};margin-bottom:4px;">籌碼多空指標：{chip['score']:+.2f}</div>
+                  <div style="position:relative;height:8px;background:linear-gradient(90deg,#EF4444,#F59E0B,#22C55E);border-radius:4px;">
+                    <div style="position:absolute;top:-5px;left:calc({pos_pct}% - 8px);width:16px;height:16px;border-radius:50%;background:#FFFFFF;border:3px solid #1E293B;"></div>
+                  </div>
+                  <div style="display:flex;justify-content:space-between;font-size:0.78rem;opacity:0.75;margin-top:4px;">
+                    <span>偏空(倒貨)</span><span>中性</span><span>偏多(吸貨)</span>
+                  </div>
+                </div>
+              </div>
+              <ul style="margin:12px 0 0 18px;padding:0;font-size:0.9rem;line-height:1.7;">
+                <li>{chip['bullets'][0]}</li>
+                <li>{chip['bullets'][1]}</li>
+                <li>{chip['bullets'][2]}</li>
+              </ul>
+            </div>
+            """, unsafe_allow_html=True)
 # ================= 資料來源 =================
 @st.cache_data(ttl=30)
 def get_twii(lb=60):
@@ -727,6 +757,68 @@ def inst_5d(sid, token):
         pass
     return 0
 
+@st.cache_data(ttl=1800)
+def analyze_chips_detail(sid, token):
+    """抓取 FinMind 集保大戶分級與近20日三大法人動向，判斷主力有沒有跑掉"""
+    if not token or not str(sid).isdigit() or str(sid).startswith("00"):
+        return None
+    try:
+        start_d = (datetime.now() - timedelta(days=45)).strftime("%Y-%m-%d")
+        r_inst = requests.get(FINMIND_URL, timeout=7, params={
+            "dataset": "TaiwanStockInstitutionalInvestorsBuySell", "data_id": sid, "start_date": start_d, "token": token
+        }).json()
+        r_hold = requests.get(FINMIND_URL, timeout=7, params={
+            "dataset": "TaiwanStockHoldingSharesPer", "data_id": sid, "start_date": start_d, "token": token
+        }).json()
+
+        inst_5, inst_20, f_5, t_5 = 0, 0, 0, 0
+        if r_inst.get("msg") == "success" and r_inst.get("data"):
+            df_i = pd.DataFrame(r_inst["data"])
+            df_i["net"] = (df_i["buy"] - df_i["sell"]) / 1000.0
+            dates_i = sorted(df_i["date"].unique())
+            d5, d20 = set(dates_i[-5:]), set(dates_i[-20:])
+            inst_5 = int(round(df_i[df_i["date"].isin(d5)]["net"].sum()))
+            inst_20 = int(round(df_i[df_i["date"].isin(d20)]["net"].sum()))
+            f_5 = int(round(df_i[df_i["date"].isin(d5) & df_i["name"].str.contains("Foreign", na=False)]["net"].sum()))
+            t_5 = int(round(df_i[df_i["date"].isin(d5) & df_i["name"].str.contains("Investment_Trust", na=False)]["net"].sum()))
+
+        big_pct, big_diff, mid_people_diff, retail_diff, hold_date = 0.0, 0.0, 0, 0.0, ""
+        if r_hold.get("msg") == "success" and r_hold.get("data"):
+            df_h = pd.DataFrame(r_hold["data"])
+            dates_h = sorted(df_h["date"].unique())
+            if len(dates_h) >= 2:
+                hold_date = dates_h[-1]
+                cur_h, prev_h = df_h[df_h["date"] == dates_h[-1]], df_h[df_h["date"] == dates_h[-2]]
+                is_1000 = lambda d: d["HoldingSharesLevel"].astype(str).str.contains("1,000|more", na=False)
+                is_400 = lambda d: d["HoldingSharesLevel"].astype(str).str.contains("400-600|600-800|800-1,000", na=False)
+                is_retail = lambda d: d["HoldingSharesLevel"].astype(str).str.contains("1-999|1,000-5,000|5,001-10,000|10,001-15,000|15,001-20,000|20,001-30,000|30,001-40,000|40,001-50,000", na=False)
+                big_pct = float(cur_h[is_1000(cur_h)]["percent"].sum())
+                big_diff = round(big_pct - float(prev_h[is_1000(prev_h)]["percent"].sum()), 2)
+                mid_people_diff = int(cur_h[is_400(cur_h)]["people"].sum() - prev_h[is_400(prev_h)]["people"].sum())
+                retail_diff = round(float(cur_h[is_retail(cur_h)]["percent"].sum()) - float(prev_h[is_retail(prev_h)]["percent"].sum()), 2)
+
+        score = 0.0
+        score += max(min(big_diff * 0.45, 0.45), -0.45)
+        score += max(min(inst_5 / 3000.0, 0.35), -0.35)
+        score += max(min(inst_20 / 10000.0, 0.20), -0.20)
+        score = round(max(min(score, 1.0), -1.0), 2)
+
+        if score >= 0.20:
+            verdict, color = "🟢 主力吸貨集中 — 籌碼偏多（沒跑）", "#16A34A"
+        elif score <= -0.20:
+            verdict, color = "🔴 大戶減碼倒貨 — 主力有跑掉跡象", "#DC2626"
+        else:
+            verdict, color = "🟡 法人輪動／集中度維穩 — 中性偏穩", "#D97706"
+
+        bullets = [
+            f"<b>千張大戶持股</b> 目前佔比 <b>{big_pct:.2f}%</b>（近週變動 <b>{big_diff:+.2f}pp</b>），{'大戶持續吃貨集中' if big_diff > 0 else ('大戶逢高調節倒貨' if big_diff < 0 else '持股水位持平')}。",
+            f"<b>中實戶與散戶</b> 400~1000張中實戶人數 <b>{mid_people_diff:+d} 戶</b>、散戶持股佔比 <b>{retail_diff:+.2f}pp</b>（{'散戶接刀、籌碼轉散' if retail_diff > 0.2 and big_diff < 0 else '籌碼流向穩定'}）。",
+            f"<b>三大法人近 5 日</b> 合計 <b>{inst_5:+,} 張</b>（外資 {f_5:+,} 張、投信 {t_5:+,} 張）；<b>近 20 日</b>累計 <b>{inst_20:+,} 張</b>。",
+        ]
+        return {"score": score, "verdict": verdict, "color": color, "bullets": bullets, "hold_date": hold_date,
+                "big_pct": big_pct, "big_diff": big_diff, "inst_5": inst_5}
+    except Exception:
+        return None
 
 # ================= 即時報價（證交所 MIS，供自選股分頁「⚡ 即時股價」使用）=================
 MIS_BASE = "https://mis.twse." + "com.tw/stock/"
