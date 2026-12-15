@@ -567,9 +567,9 @@ def render_chart(df, title):
     fib_sw = max(fib_hi - fib_lo, 1e-6)
     lvl_names = [("Fib 0.500", "反彈賣壓0.5"), ("Fib 0.618", "強壓賣點0.618"), ("防守 0.786", "極限0.786")] if wave_is_down else \
                 [("Fib 0.500", "回檔買點0.5"), ("Fib 0.618", "黃金買點0.618"), ("防守 0.786", "防守停損0.786")]
-    for (r, col), (_, nm) in zip([(0.5, "#8B5CF6"), (0.618, "#EC4899"), (0.786, "#64748B")], lvl_names):
+    for (r, col, pos), (_, nm) in zip([(0.5, "#8B5CF6", "top left"), (0.618, "#EC4899", "top right"), (0.786, "#64748B", "bottom left")], lvl_names):
         v = fib_hi - fib_sw * r
-        fig.add_hline(y=v, line_dash="dash", line_color=col, line_width=1, annotation_text=f"{fib_tag}{nm} ({ft_c(v)})", annotation_position="top left")
+        fig.add_hline(y=v, line_dash="dash", line_color=col, line_width=1, annotation_text=f"{fib_tag}{nm} ({ft_c(v)})", annotation_position=pos)
     latest_st, latest_dir = float(st_line_full.iloc[-1]), int(st_dir_full.iloc[-1])
     st_badge = f"🟢 ST多頭支撐: {ft_c(latest_st)}" if latest_dir == 1 else f"🔴 ST空頭壓力: {ft_c(latest_st)}"
     fig.update_layout(
