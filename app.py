@@ -998,34 +998,38 @@ if twii:
 
         wave_name = "波段整理"
         est_target = f"區間高 {float(sub_c.max()):,.0f} / 低 {float(sub_c.min()):,.0f}"
+        curr_idx = twii["close"]
 
         if len(pivs) >= 3:
             p1, p2, p3 = pivs[-3], pivs[-2], pivs[-1]
-            if tr_w == 1:
-                if p3[1] < p1[1]:
+            if tr_w == 1:  # 目前方向往上（lp 為最新已確認低點，p3 為高點，p2 為前低）
+                if p3[0] == "H" and p2[0] == "L" and p1[0] == "H" and p3[1] < p1[1]:
                     wave_name = "初升第1浪 / B浪反彈"
-                    # B浪反彈常見壓力：A浪跌幅(p2高 - p3低)的 0.5 ~ 0.618
-                    reb_span = abs(p2[1] - p3[1])
-                    t1, t2 = p3[1] + reb_span * 0.5, p3[1] + reb_span * 0.618
+                    a_drop = p1[1] - p2[1]
+                    t1, t2 = lp + a_drop * 0.5, lp + a_drop * 0.618
                     est_target = f"🎯反彈壓力：{t1:,.0f} ~ {t2:,.0f}"
-                else:
+                elif p3[0] == "H" and p2[0] == "L":
                     wave_name = "主升第3浪推進"
-                    # 第3浪常見目標：第1浪漲幅(p2高 - p1低)的 1.618 ~ 2.0 倍
-                    w1_span = abs(p2[1] - p1[1])
-                    t1, t2 = p3[1] + w1_span * 1.618, p3[1] + w1_span * 2.0
+                    w1_rise = p3[1] - p2[1]
+                    t1, t2 = lp + w1_rise * 1.618, lp + w1_rise * 2.0
                     est_target = f"🎯主升目標：{t1:,.0f} ~ {t2:,.0f}"
-            else:
-                if p2[1] < p1[1]:
+            else:  # 目前方向往下（lp 為最新已確認高點，p3 為低點，p2 為前高）
+                if p3[0] == "L" and p2[0] == "H" and p3[1] < float(sub_c.max()):
                     wave_name = "修正C浪趕底"
-                    # C浪常見落點：A浪跌幅(p1高 - p2低)的 1.0 ~ 1.382 倍
-                    wa_span = abs(p1[1] - p2[1])
-                    t1, t2 = p3[1] - wa_span * 1.0, p3[1] - wa_span * 1.382
-                    est_target = f"🎯預估落點：{t1:,.0f} ~ {t2:,.0f}"
-                else:
+                    a_drop = p2[1] - p3[1]  # A浪真實跌幅（高點 p2 - 低點 p3）
+                    b_top = lp              # B浪反彈高點（最新確認高點 lp）
+                    t_100 = b_top - a_drop * 1.0
+                    t_138 = b_top - a_drop * 1.382
+                    t_161 = b_top - a_drop * 1.618
+                    # 若現價已跌破 1.0 倍等幅滿足點，自動改顯示更深層的 1.382 ~ 1.618 目標
+                    if curr_idx < t_100:
+                        est_target = f"🎯延伸落點：{t_138:,.0f} ~ {t_161:,.0f}"
+                    else:
+                        est_target = f"🎯預估落點：{t_100:,.0f} ~ {t_138:,.0f}"
+                elif p3[0] == "L" and p2[0] == "H":
                     wave_name = "第2/4浪回檔"
-                    # 回檔常見支撐：前波漲幅(p2高 - p1低)的 0.382 ~ 0.618
-                    up_span = abs(p2[1] - p1[1])
-                    t1, t2 = p2[1] - up_span * 0.382, p2[1] - up_span * 0.618
+                    up_rise = p2[1] - p3[1]
+                    t1, t2 = p2[1] - up_rise * 0.382, p2[1] - up_rise * 0.618
                     est_target = f"🎯支撐區間：{t1:,.0f} ~ {t2:,.0f}"
 
         tw_wave_status = f"{wave_name} ({pos_pct:.0f}%)"
