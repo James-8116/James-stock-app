@@ -512,7 +512,7 @@ def render_chart(df, title):
         fig.add_trace(go.Scatter(x=bx, y=by, mode="markers+text", name="買點", text=bt, textposition="bottom center", textfont=dict(color="#DC2626", size=11), marker=dict(symbol="triangle-up", size=11, color="#EF4444")))
     if sx:
         fig.add_trace(go.Scatter(x=sx, y=sy, mode="markers+text", name="賣點", text=stxt, textposition="top center", textfont=dict(color="#15803D", size=11), marker=dict(symbol="triangle-down", size=11, color="#16A34A")))
-    # 🌊 先計算自適應波浪高低點（供下方 Fib 水平線與波浪折線共用）
+    # 🌊 先計算自適應波浪高低點（隨「K 線天數」切換自動連動重算 Fib）
     w_scales = st.session_state.get("wave_cfg") or (
         (R["wave_short_days"], R["wave_short_scale"], "中短"),
         (R["wave_long_days"], R["wave_long_scale"], "大浪"),
@@ -521,22 +521,26 @@ def render_chart(df, title):
     atr_pct = (atr_v / max(float(df["Close"].iloc[-1]), 1e-6)) if not pd.isna(atr_v) else 0.025
     base_zz = min(max(atr_pct * 3.2, 0.04), 0.14)
     view_start = df.index[-lb]
-    fib_hi, fib_lo, fib_tag = hw, lw, ""  # 預設用畫面高低點，若有抓到波浪轉折則自動覆蓋
-    labeled = set()  # 已標過字的 (日期, H/L)：中短浪與大浪轉折點落在同一根 K 棒時，只標一次避免文字疊在一起
+    fib_hi, fib_lo, fib_tag = hw, lw, f"[近{lb}日] "  # 預設貼合目前畫面天數的高低點
+    labeled = set()
 
-    for lookback, scale, lvl_tag in w_scales:
-        if len(df) < max(lookback // 2, 40):
+    # 畫面天數 <= 120 日時只看「中短浪」；切到 180 日時才納入「大浪」，且回溯不超過畫面天數 lb
+    active_scales = [w_scales[0]] if lb <= 120 else list(w_scales)
+    for lookback, scale, lvl_tag in active_scales:
+        eff_lb = min(int(lookback), lb)
+        if len(df) < max(eff_lb // 2, 25):
             continue
         zz = min(max(base_zz * scale, 0.035), 0.16)
-        w_df = df.iloc[-int(lookback):]
+        w_df = df.iloc[-eff_lb:]
         pivots, trend_w, last_p, last_i = _zigzag(w_df, zz)
         pivots.append(("H" if trend_w == 1 else "L", last_i, last_p))
 
-        # 以波浪最後一組高低點重算 Fib（優先取大浪，若無則取中短浪）
+        # 只有當波浪轉折確實落在目前視窗內且有效時，才更新 Fib
         if len(pivots) >= 2:
             p_prev, p_last = pivots[-2][2], pivots[-1][2]
-            fib_hi, fib_lo = max(p_prev, p_last), min(p_prev, p_last)
-            fib_tag = f"[{lvl_tag}] "
+            if max(p_prev, p_last) <= hw * 1.02 and min(p_prev, p_last) >= lw * 0.98:
+                fib_hi, fib_lo = max(p_prev, p_last), min(p_prev, p_last)
+                fib_tag = f"[{lvl_tag}] "
 
         vis_piv = []
         for t, i, p in pivots:
@@ -557,13 +561,16 @@ def render_chart(df, title):
                 marker=dict(size=6, color=w_color),
                 name=f"🌊{lvl_tag}波浪",
             ))
-    # 依波浪最新波段高低點重算 Fib 0.500 / 0.618 / 0.786
+
+    # 依當前視窗與波浪高低點重算 Fib 0.500 / 0.618 / 0.786（並套用台股升降單位）
+    is_etf_chart = str(title).strip().startswith("00")
+    ft_c = lambda v: fmt_tick(v, is_etf_chart)
     fib_sw = max(fib_hi - fib_lo, 1e-6)
     for r, nm, col in [(0.5, "Fib 0.500", "#8B5CF6"), (0.618, "Fib 0.618", "#EC4899"), (0.786, "防守 0.786", "#64748B")]:
         v = fib_hi - fib_sw * r
-        fig.add_hline(y=v, line_dash="dash", line_color=col, line_width=1, annotation_text=f"{fib_tag}{nm} ({v:.1f})", annotation_position="top left")
+        fig.add_hline(y=v, line_dash="dash", line_color=col, line_width=1, annotation_text=f"{fib_tag}{nm} ({ft_c(v)})", annotation_position="top left")
     latest_st, latest_dir = float(st_line_full.iloc[-1]), int(st_dir_full.iloc[-1])
-    st_badge = f"🟢 ST多頭支撐: {latest_st:.1f}" if latest_dir == 1 else f"🔴 ST空頭壓力: {latest_st:.1f}"
+    st_badge = f"🟢 ST多頭支撐: {ft_c(latest_st)}" if latest_dir == 1 else f"🔴 ST空頭壓力: {ft_c(latest_st)}"
     fig.update_layout(
         title=dict(text=f"📈 {title}<br><sup>{st_badge}</sup>", font=dict(size=15), y=0.97, x=0),
         dragmode="pan",
