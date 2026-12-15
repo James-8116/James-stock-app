@@ -1310,28 +1310,55 @@ with t3:
             wcharts[lbl] = (df, lbl)
 
         df_watch = pd.DataFrame(rows) if rows else pd.DataFrame(columns=WCOLS)
+
+        # 頂部快速「新增 / 刪除勾選」操作列
+        ac1, ac2, ac3 = st.columns([3, 1.2, 1.5])
+        new_in = ac1.text_input("➕ 新增股票/ETF", placeholder="輸入代號或名稱（如 2330、00929）", label_visibility="collapsed", key="wl_quick_add")
+        if ac2.button("➕ 新增", use_container_width=True, key="wl_add_btn"):
+            nc = parse_code(new_in)
+            if nc and len(dl_single(nc)) >= 60:
+                if nc not in st.session_state["wcodes"]:
+                    sync_watch(st.session_state["wcodes"] + [nc], toast=f"✅ 已加入 {nc} {c2n.get(nc, '')}")
+                else:
+                    st.toast(f"ℹ️ {nc} 已在自選股中")
+            else:
+                st.toast("⚠️ 找不到該代號或資料不足")
+
+        # 表格：左側支援「多選勾選刪除」，點擊「股票」儲存格直接切換下方 K 線圖
         sel_event = st.dataframe(
             df_watch,
             use_container_width=True,
             hide_index=True,
+            height=420,
             on_select="rerun",
-            selection_mode="single-row",
+            selection_mode=["multi-row", "single-cell"],
+            column_config={"股票": st.column_config.TextColumn("股票 (點選看K線)", pinned=True)},
             key="watch_table_sel",
         )
 
-        with st.expander("✏️ 編輯自選股清單（新增 / 刪除）"):
-            edf = st.data_editor(df_watch[["股票"]], num_rows="dynamic", use_container_width=True, hide_index=True, key="watch_editor")
-            ncodes = [parse_code(r.get("股票")) for _, r in edf.iterrows() if parse_code(r.get("股票"))]
-            ncodes = list(dict.fromkeys([c for c in ncodes if len(dl_single(c)) >= 60]))
-            if ncodes != vcodes:
-                sync_watch(ncodes)
+        sel_rows = sel_event.selection.rows if sel_event and sel_event.selection else []
+        sel_cells = sel_event.selection.cells if sel_event and sel_event.selection else []
+
+        # 若勾選了左側方框，顯示「🗑️ 刪除勾選 (N)」按鈕
+        if sel_rows:
+            if ac3.button(f"🗑️ 刪除勾選 ({len(sel_rows)})", type="primary", use_container_width=True, key="wl_del_btn"):
+                del_codes = {vcodes[i] for i in sel_rows if i < len(vcodes)}
+                rem = [c for c in st.session_state["wcodes"] if c not in del_codes]
+                sync_watch(rem, toast=f"🗑️ 已刪除 {len(del_codes)} 檔自選股")
+
+        # 點擊「股票」欄位的任一列，立即切換下方 K 線圖
+        if sel_cells:
+            r_idx, col_name = sel_cells[0][0], sel_cells[0][1]
+            if col_name == "股票" and r_idx < len(rows):
+                st.session_state["wl_chart_lbl"] = rows[r_idx]["股票"]
 
         if wcharts:
             st.divider()
-            sel_rows = sel_event.selection.rows if sel_event and sel_event.selection else []
-            sel_idx = sel_rows[0] if (sel_rows and sel_rows[0] < len(rows)) else 0
-            target_lbl = rows[sel_idx]["股票"]
+            target_lbl = st.session_state.get("wl_chart_lbl")
+            if target_lbl not in wcharts:
+                target_lbl = rows[0]["股票"]
             render_chart(*wcharts[target_lbl])
 
     render_watchlist_live()
+
 
