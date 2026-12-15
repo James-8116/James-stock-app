@@ -171,6 +171,27 @@ def get_stock_name(stock_id):
         except Exception:
             pass
     return STOCK_NAME_CACHE.get(stock_id, stock_id)
+def get_big_holder_diff(sid):
+    """查詢 FinMind 最新兩週千張大戶持股比例與增減，判斷主力有沒有跑掉"""
+    if not FINMIND_TOKEN or not str(sid).isdigit() or str(sid).startswith("00"):
+        return None
+    try:
+        start_d = (datetime.now() - timedelta(days=35)).strftime("%Y-%m-%d")
+        res = requests.get(FINMIND_URL, timeout=6, params={
+            "dataset": "TaiwanStockHoldingSharesPer", "data_id": sid, "start_date": start_d, "token": FINMIND_TOKEN
+        }).json()
+        if res.get("msg") == "success" and res.get("data"):
+            df_h = pd.DataFrame(res["data"])
+            dates_h = sorted(df_h["date"].unique())
+            if len(dates_h) >= 2:
+                cur_h, prev_h = df_h[df_h["date"] == dates_h[-1]], df_h[df_h["date"] == dates_h[-2]]
+                is_1000 = lambda d: d["HoldingSharesLevel"].astype(str).str.contains("1,000|more", na=False)
+                pct_now = float(cur_h[is_1000(cur_h)]["percent"].sum())
+                diff = round(pct_now - float(prev_h[is_1000(prev_h)]["percent"].sum()), 2)
+                return pct_now, diff
+    except Exception:
+        pass
+    return None
 
 def fetch_realtime_quote(stock_id):
     """證交所/櫃買盤中即時報價 (MIS API)，失敗時安全回傳 None"""
@@ -749,6 +770,15 @@ def build_stock_reply_card(s, in_watchlist=False):
     ck = lambda ok: "✅" if ok else "❌"
     sid = s["id"]
     is_etf = sid.startswith("00")
+    bh = get_big_holder_diff(sid) if not is_etf else None
+    if bh:
+        bpct, bdiff = bh
+        big_color = "#D32F2F" if bdiff > 0 else ("#2E7D32" if bdiff < 0 else "#475569")
+        big_tag = "✅主力吃貨" if bdiff > 0 else ("⚠️大戶倒貨(有跑)" if bdiff < 0 else "持平")
+        big_text = f"👥 千張大戶：{bpct:.2f}% ({bdiff:+.2f}pp)｜{big_tag}"
+    else:
+        big_color, big_text = "#475569", "👥 千張大戶：ETF無集保分級" if is_etf else "👥 千張大戶：更新中"
+    
     ft = lambda v: fmt_tick(v, is_etf)
     ma240_txt = ft(s["ma240"])
     wl_btn = msg_btn("➖ 移出自選股" if in_watchlist else "➕ 加入自選股", f"刪除 {sid}" if in_watchlist else f"新增 {sid}",
@@ -772,6 +802,7 @@ def build_stock_reply_card(s, in_watchlist=False):
         ], backgroundColor=header_bg, paddingAll="16px"),
         "body": BOX([
             T(f"🏦 {inst_text}", color=inst_color, weight="bold"),
+            T(big_text, color=big_color, weight="bold", margin="xs"),          
             T(f"📊 {s['bt_label']}", color="#1E3A8A", weight="bold", margin="xs", wrap=True),
             {"type": "separator", "margin": "md"},
             BOX([
