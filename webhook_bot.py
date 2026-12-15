@@ -871,7 +871,7 @@ def build_watchlist_scan_card(results, title_text="📋 自選股三引擎快篩
         rows.append(BOX([
             BOX([T(f"{r['id']} {r['name']}", color="#0F172A", weight="bold"),
                  T(f"RSI {r['rsi']:.0f} ｜ 量比 {r['vol_ratio']:.1f}x", "xxs", color="#64748B")], flex=4, action=act),
-            BOX([T(f"{'⚡' if r.get('is_live') else ''}{r['close']:.2f}", color="#0F172A", weight="bold"),
+            BOX([T(f"{'⚡' if r.get('is_live') else ''}{fmt_tick(r['close'], r['id'].startswith('00'))}", color="#0F172A", weight="bold"),
                  T(f"{'+' if r['pct'] >= 0 else ''}{r['pct']:.2f}%", "xs", color=pct_color, weight="bold")],
                 flex=3, alignItems="flex-end", action=act),
             BOX([T(r["short_tag"], "xs", color=MODE_COLOR.get(r["mode"], "#64748B"), weight="bold")],
