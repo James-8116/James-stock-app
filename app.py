@@ -462,57 +462,62 @@ def render_chart(df, title):
     sub = df.iloc[-lb:]
     ds = [d.strftime("%m/%d") for d in sub.index]
     hw, lw = float(sub["High"].max()), float(sub["Low"].min())
-    sw = hw - lw
-    fig = go.Figure([go.Candlestick(x=ds, open=sub["Open"], high=sub["High"], low=sub["Low"], close=sub["Close"], name="日K", increasing_line_color="#EF4444", decreasing_line_color="#22C55E")])
+
+    fig = go.Figure([go.Candlestick(
+        x=ds, open=sub["Open"], high=sub["High"], low=sub["Low"], close=sub["Close"],
+        name="日K", increasing_line_color="#EF4444", decreasing_line_color="#22C55E",
+        increasing_fillcolor="#EF4444", decreasing_fillcolor="#22C55E",
+    )])
+
     for p, nm, col, dash in [(20, "月線", "#F59E0B", "solid"), (60, "季線", "#3B82F6", "solid"), (120, "半年線", "#8B5CF6", "dot"), (240, "年線", "#475569", "dashdot")]:
         if len(df) >= p:
-            fig.add_trace(go.Scatter(x=ds, y=df["Close"].rolling(p).mean().iloc[-lb:], mode="lines", name=nm, visible="legendonly", line=dict(color=col, width=1.5, dash=dash)))
+            fig.add_trace(go.Scatter(x=ds, y=df["Close"].rolling(p).mean().iloc[-lb:], mode="lines", name=nm, visible="legendonly", line=dict(color=col, width=1.4, dash=dash)))
 
     st_line_full, st_dir_full = calc_supertrend(df, period=10, multiplier=3.0)
     st_line_sub, st_dir_sub = st_line_full.iloc[-lb:].values, st_dir_full.iloc[-lb:].values
-    fig.add_trace(go.Scatter(x=ds, y=np.where(st_dir_sub == 1, st_line_sub, np.nan), mode="lines", name="ST 多頭支撐", line=dict(color="#0D9488", width=2.2), connectgaps=False))
-    fig.add_trace(go.Scatter(x=ds, y=np.where(st_dir_sub == -1, st_line_sub, np.nan), mode="lines", name="ST 空頭壓力", line=dict(color="#BE185D", width=2.0, dash="dash"), connectgaps=False))
+    fig.add_trace(go.Scatter(x=ds, y=np.where(st_dir_sub == 1, st_line_sub, np.nan), mode="lines", name="ST支撐", line=dict(color="#0D9488", width=2.0), connectgaps=False))
+    fig.add_trace(go.Scatter(x=ds, y=np.where(st_dir_sub == -1, st_line_sub, np.nan), mode="lines", name="ST壓力", line=dict(color="#BE185D", width=1.8, dash="dash"), connectgaps=False))
 
+    # 買賣訊號標記（精簡字體與偏移，避免互相遮擋）
     bx, by, bt, sx, sy, stxt = [], [], [], [], [], []
     off, gap_min = len(df) - lb, max(3, lb // 12)
     holding, entry_p, entry_idx, peak_p = False, 0.0, 0, 0.0
-    rsi_all = calc_rsi(df["Close"], 14)  # 只算一次，迴圈內逐根取值
+    rsi_all = calc_rsi(df["Close"], 14)
     for idx in range(lb):
         if off + idx < 60:
             continue
         sl = df.iloc[:off + idx + 1]
-        cur_c = float(sub["Close"].iloc[idx])
-        cur_h = float(sub["High"].iloc[idx])
-        cur_l = float(sub["Low"].iloc[idx])
+        cur_c, cur_h, cur_l = float(sub["Close"].iloc[idx]), float(sub["High"].iloc[idx]), float(sub["Low"].iloc[idx])
         b, _ = detect_patterns(sl, True, rsi_all.iloc[off + idx])
         if int(st_dir_full.iloc[off + idx]) == 1 and int(st_dir_full.iloc[off + idx - 1]) == -1:
-            b = ["🟢ST翻綠"] + b
+            b = ["ST翻綠"] + b
         s = detect_sell(sl, rsi_all.iloc[off + idx])
 
         if not holding and b and (not bx or idx - ds.index(bx[-1]) >= gap_min):
-            bx.append(ds[idx]); by.append(cur_l * 0.985); bt.append(" ".join(b))
+            bx.append(ds[idx]); by.append(cur_l * 0.982); bt.append(" ".join(b))
             holding, entry_p, entry_idx, peak_p = True, cur_c, idx, cur_c
         elif holding:
             peak_p = max(peak_p, cur_h)
-            hold_days = idx - entry_idx
             sell_reasons = list(s)
             if cur_c <= entry_p * (1 - R["close_stop"]):
-                sell_reasons.append(f"🛑停損(-{R['close_stop']*100:.1f}%)")
+                sell_reasons.append(f"停損(-{R['close_stop']*100:.1f}%)")
             elif peak_p >= entry_p * (1 + R["be_trigger"]) and cur_c <= entry_p * (1 + R["be_lock"]):
-                sell_reasons.append("🛡️保本出場")
+                sell_reasons.append("保本出")
             elif cur_c >= entry_p * (1 + R["take_profit"]):
-                sell_reasons.append(f"🎯停利(+{R['take_profit']*100:.0f}%)")
-            elif hold_days >= R["max_hold"]:
-                sell_reasons.append(f"⏰到期({R['max_hold']}日)")
+                sell_reasons.append(f"停利(+{R['take_profit']*100:.0f}%)")
+            elif idx - entry_idx >= R["max_hold"]:
+                sell_reasons.append(f"到期({R['max_hold']}日)")
 
             if sell_reasons and (not sx or idx - ds.index(sx[-1]) >= gap_min):
-                sx.append(ds[idx]); sy.append(cur_h * 1.015); stxt.append(" ".join(sell_reasons))
+                sx.append(ds[idx]); sy.append(cur_h * 1.018); stxt.append(" ".join(sell_reasons))
                 holding = False
+
     if bx:
-        fig.add_trace(go.Scatter(x=bx, y=by, mode="markers+text", name="買點", text=bt, textposition="bottom center", textfont=dict(color="#DC2626", size=11), marker=dict(symbol="triangle-up", size=11, color="#EF4444")))
+        fig.add_trace(go.Scatter(x=bx, y=by, mode="markers+text", name="買點", text=bt, textposition="bottom center", textfont=dict(color="#DC2626", size=10), marker=dict(symbol="triangle-up", size=10, color="#EF4444")))
     if sx:
-        fig.add_trace(go.Scatter(x=sx, y=sy, mode="markers+text", name="賣點", text=stxt, textposition="top center", textfont=dict(color="#15803D", size=11), marker=dict(symbol="triangle-down", size=11, color="#16A34A")))
-    # 🌊 先計算自適應波浪高低點（以波浪轉折點計算 Fib，精準抓當下波段買賣點）
+        fig.add_trace(go.Scatter(x=sx, y=sy, mode="markers+text", name="賣點", text=stxt, textposition="top center", textfont=dict(color="#15803D", size=10), marker=dict(symbol="triangle-down", size=10, color="#16A34A")))
+
+    # 🌊 自適應多時間尺度波浪理論（永遠保留中短與大浪圖例，以波浪轉折算買賣點）
     w_scales = st.session_state.get("wave_cfg") or (
         (R["wave_short_days"], R["wave_short_scale"], "中短"),
         (R["wave_long_days"], R["wave_long_scale"], "大浪"),
@@ -524,9 +529,7 @@ def render_chart(df, title):
     fib_hi, fib_lo, fib_tag, wave_is_down = hw, lw, "", False
     labeled = set()
 
-    # 永遠同時保留「中短波浪」與「大浪波浪」圖例，且大浪不截斷回溯天數
-    active_scales = list(w_scales)
-    for lookback, scale, lvl_tag in active_scales:
+    for lookback, scale, lvl_tag in list(w_scales):
         if len(df) < max(int(lookback) // 2, 40):
             continue
         zz = min(max(base_zz * scale, 0.035), 0.18)
@@ -534,12 +537,11 @@ def render_chart(df, title):
         pivots, trend_w, last_p, last_i = _zigzag(w_df, zz)
         pivots.append(("H" if trend_w == 1 else "L", last_i, last_p))
 
-        # 以該時間尺度「最新一組波浪轉折」計算買賣點 Fib（大浪優先於中短浪）
         if len(pivots) >= 2:
             p_prev, p_last = pivots[-2][2], pivots[-1][2]
             fib_hi, fib_lo = max(p_prev, p_last), min(p_prev, p_last)
             wave_is_down = p_prev > p_last
-            fib_tag = f"[{lvl_tag}] "
+            fib_tag = f"{lvl_tag}"
 
         vis_piv = []
         for t, i, p in pivots:
@@ -556,32 +558,45 @@ def render_chart(df, title):
                 text=[x[3] for x in vis_piv],
                 textposition=["top center" if x[2] == "H" else "bottom center" for x in vis_piv],
                 textfont=dict(size=9, color=w_color),
-                line=dict(color=w_color, width=1.8, dash="dot"),
-                marker=dict(size=6, color=w_color),
-                name=f"🌊{lvl_tag}波浪",
+                line=dict(color=w_color, width=1.6, dash="dot"),
+                marker=dict(size=5, color=w_color),
+                name=f"🌊{lvl_tag}浪",
             ))
 
-    # 依波浪轉折高低點計算買賣目標價（並套用台股升降單位）
+    # 🎯 專業看盤軟體設計：水平線只畫線，所有價位標籤整齊排在「圖表正右方外側邊欄」，100% 不壓到任何一根 K 線！
     is_etf_chart = str(title).strip().startswith("00")
     ft_c = lambda v: fmt_tick(v, is_etf_chart)
     fib_sw = max(fib_hi - fib_lo, 1e-6)
-    lvl_names = [("Fib 0.500", "反彈賣壓0.5"), ("Fib 0.618", "強壓賣點0.618"), ("防守 0.786", "極限0.786")] if wave_is_down else \
-                [("Fib 0.500", "回檔買點0.5"), ("Fib 0.618", "黃金買點0.618"), ("防守 0.786", "防守停損0.786")]
-    for (r, col, pos), (_, nm) in zip([(0.5, "#8B5CF6", "top left"), (0.618, "#EC4899", "top right"), (0.786, "#64748B", "bottom left")], lvl_names):
+    lvl_specs = [
+        (0.500, "#7C3AED", "賣壓0.5" if wave_is_down else "買點0.5", 10),
+        (0.618, "#DB2777", "強壓0.618" if wave_is_down else "黃金0.618", 0),
+        (0.786, "#475569", "極限0.786" if wave_is_down else "防守0.786", -10),
+    ]
+    for r, col, nm, y_nudge in lvl_specs:
         v = fib_hi - fib_sw * r
-        fig.add_hline(y=v, line_dash="dash", line_color=col, line_width=1, annotation_text=f"{fib_tag}{nm} ({ft_c(v)})", annotation_position=pos)
+        fig.add_hline(y=v, line_dash="dash", line_color=col, line_width=1.1, opacity=0.8)
+        fig.add_annotation(
+            xref="paper", x=1.008, xanchor="left",
+            yref="y", y=v, yanchor="middle", yshift=y_nudge,
+            text=f"<b>{nm} {ft_c(v)}</b>",
+            showarrow=False,
+            font=dict(size=10, color="#FFFFFF"),
+            bgcolor=col,
+            borderpad=3,
+        )
+
     latest_st, latest_dir = float(st_line_full.iloc[-1]), int(st_dir_full.iloc[-1])
-    st_badge = f"🟢 ST多頭支撐: {ft_c(latest_st)}" if latest_dir == 1 else f"🔴 ST空頭壓力: {ft_c(latest_st)}"
+    st_badge = f"🟢 ST多頭支撐: {ft_c(latest_st)} ｜ 波浪基準: {fib_tag}浪" if latest_dir == 1 else f"🔴 ST空頭壓力: {ft_c(latest_st)} ｜ 波浪基準: {fib_tag}浪"
+
     fig.update_layout(
-        title=dict(text=f"📈 {title}<br><sup>{st_badge}</sup>", font=dict(size=15), y=0.97, x=0),
+        title=dict(text=f"📈 {title}<br><sup>{st_badge}</sup>", font=dict(size=15), y=0.98, x=0),
         dragmode="pan",
         xaxis_rangeslider_visible=False,
-        height=540,
-        margin=dict(l=10, r=10, t=115, b=30),
-        modebar=dict(orientation="h"),
-        legend=dict(orientation="h", y=1.06, x=0, yanchor="bottom"),
-        xaxis=dict(type="category", nticks=12),
-        yaxis=dict(fixedrange=True),
+        height=560,
+        margin=dict(l=45, r=118, t=95, b=30),  # 右側留出 118px 專屬價格標籤區，完全不與 K 線重疊
+        legend=dict(orientation="h", y=1.02, x=0, yanchor="bottom", font=dict(size=11)),
+        xaxis=dict(type="category", nticks=10, showgrid=True, gridcolor="rgba(128,128,128,0.12)"),
+        yaxis=dict(fixedrange=True, showgrid=True, gridcolor="rgba(128,128,128,0.15)"),
     )
     st.plotly_chart(
         fig,
