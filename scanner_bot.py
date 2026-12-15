@@ -61,6 +61,24 @@ _m = lambda p: round(1 + p, 6)  # 百分比 → 倍率（0.065 → 1.065；負�
 STOP_M, LOCK_M = _m(-R["close_stop"]), _m(R["be_lock"])
 STOP_TXT, LOCK_TXT = f"-{R['close_stop'] * 100:.1f}%", f"漲{R['be_trigger'] * 100:.1f}%鎖利"
 
+def fmt_tick(p, is_etf=False):
+    """依台股真實升降單位對齊並格式化價格（千金股 5 元整數、500~1000 元整數、50~500 元 1 位小數、50 元以下 2 位小數）"""
+    if p is None or pd.isna(p) or p <= 0:
+        return "—"
+    if is_etf:
+        step = 0.01 if p < 50 else 0.05
+        return f"{round(round(p / step) * step, 2):.2f}"
+    if p >= 1000:
+        return f"{int(round(p / 5.0) * 5)}"
+    if p >= 500:
+        return f"{int(round(p))}"
+    if p >= 100:
+        return f"{round(p * 2) / 2:.1f}"
+    if p >= 50:
+        return f"{round(p, 1):.1f}"
+    step = 0.01 if p < 10 else 0.05
+    return f"{round(round(p / step) * step, 2):.2f}"
+
 
 # ================= 技術指標 =================
 def calc_rsi(s, p=14):
@@ -706,20 +724,20 @@ def price_targets(df):
         low_t = (est_p, "AI動態測距")
 
     return low_t, (min(above) if above else None)
-def touch_alerts(df_done, q):
-    """盤中到價提醒：目標價用「已收盤的日K」算（當天不會變動，才能一天只提醒一次），再拿即時報價比對。
-    低接：盤中低點碰到目標價 +0.5% 以內，且現價還沒跌破目標價 -3%（跌太深視為支撐失守，不提醒）；高出：盤中高點到達目標價 -0.5%"""
+def touch_alerts(df_done, q, is_etf=False):
+    """盤中到價提醒：目標價用「已收盤的日K」算，再拿即時報價比對並依台股升降單位格式化"""
     if len(df_done) < 60:
         return []
+    ft = lambda v: fmt_tick(v, is_etf)
     low_t, high_t = price_targets(df_done)
     p = q["price"]
     lo_d, hi_d = q["low"] or p, q["high"] or p
     out = []
     if low_t and lo_d <= low_t[0] * 1.005 and p >= low_t[0] * 0.97:
-        out.append(("buy", f"🎯到價：低接目標 {low_t[0]:.1f}（{low_t[1]}）",
-                    f"現價 {p:.1f}｜盤中低 {lo_d:.1f}｜防守：收盤破 {p * STOP_M:.1f} ({STOP_TXT})"))
+        out.append(("buy", f"🎯到價：低接目標 {ft(low_t[0])}（{low_t[1]}）",
+                    f"現價 {ft(p)}｜盤中低 {ft(lo_d)}｜防守：收盤破 {ft(p * STOP_M)} ({STOP_TXT})"))
     if high_t and hi_d >= high_t[0] * 0.995:
-        out.append(("sell", f"🎯到價：高出目標 {high_t[0]:.1f}（{high_t[1]}）", f"現價 {p:.1f}｜盤中高 {hi_d:.1f}｜若持有可分批落袋"))
+        out.append(("sell", f"🎯到價：高出目標 {ft(high_t[0])}（{high_t[1]}）", f"現價 {ft(p)}｜盤中高 {ft(hi_d)}｜若持有可分批落袋"))
     return out
 
 
@@ -808,8 +826,8 @@ def alert_main():
             done = df[df.index.strftime("%Y-%m-%d") < now.strftime("%Y-%m-%d")]  # 只含已收盤的日K（算目標價用）
             df = merge_live(df, q, vf)
             cc, pc = float(df["Close"].iloc[-1]), float(df["Close"].iloc[-2])
-            px = f"{cc:.1f} ({(cc - pc) / pc * 100:+.1f}%)"
-            for kind, tag, detail in touch_alerts(done, q) + collect_alerts(code, df, q["name"], is_bear):
+            px = f"{fmt_tick(cc, code.startswith('00'))} ({(cc - pc) / pc * 100:+.1f}%)"
+            for kind, tag, detail in touch_alerts(done, q, code.startswith("00")) + collect_alerts(code, df, q["name"], is_bear):
                 key = f"{code}|{kind}|{tag}"
                 if key not in state["sent"]:
                     new.append((code, q["name"], px, kind, tag, detail))
