@@ -997,15 +997,39 @@ if twii:
                 elif hi_w >= lp * (1 + zz): pivs.append(("L", lp)); tr_w, lp = 1, hi_w
 
         wave_name = "波段整理"
+        est_target = f"區間高 {float(sub_c.max()):,.0f} / 低 {float(sub_c.min()):,.0f}"
+
         if len(pivs) >= 3:
             p1, p2, p3 = pivs[-3], pivs[-2], pivs[-1]
             if tr_w == 1:
-                wave_name = "初升第1浪 / B浪反彈" if p3[1] < p1[1] else "主升第3浪推進"
+                if p3[1] < p1[1]:
+                    wave_name = "初升第1浪 / B浪反彈"
+                    # B浪反彈常見壓力：A浪跌幅(p2高 - p3低)的 0.5 ~ 0.618
+                    reb_span = abs(p2[1] - p3[1])
+                    t1, t2 = p3[1] + reb_span * 0.5, p3[1] + reb_span * 0.618
+                    est_target = f"🎯反彈壓力：{t1:,.0f} ~ {t2:,.0f}"
+                else:
+                    wave_name = "主升第3浪推進"
+                    # 第3浪常見目標：第1浪漲幅(p2高 - p1低)的 1.618 ~ 2.0 倍
+                    w1_span = abs(p2[1] - p1[1])
+                    t1, t2 = p3[1] + w1_span * 1.618, p3[1] + w1_span * 2.0
+                    est_target = f"🎯主升目標：{t1:,.0f} ~ {t2:,.0f}"
             else:
-                wave_name = "修正C浪趕底" if p2[1] < p1[1] else "第2/4浪回檔"
+                if p2[1] < p1[1]:
+                    wave_name = "修正C浪趕底"
+                    # C浪常見落點：A浪跌幅(p1高 - p2低)的 1.0 ~ 1.382 倍
+                    wa_span = abs(p1[1] - p2[1])
+                    t1, t2 = p3[1] - wa_span * 1.0, p3[1] - wa_span * 1.382
+                    est_target = f"🎯預估落點：{t1:,.0f} ~ {t2:,.0f}"
+                else:
+                    wave_name = "第2/4浪回檔"
+                    # 回檔常見支撐：前波漲幅(p2高 - p1低)的 0.382 ~ 0.618
+                    up_span = abs(p2[1] - p1[1])
+                    t1, t2 = p2[1] - up_span * 0.382, p2[1] - up_span * 0.618
+                    est_target = f"🎯支撐區間：{t1:,.0f} ~ {t2:,.0f}"
 
         tw_wave_status = f"{wave_name} ({pos_pct:.0f}%)"
-        tw_wave_sub = f"區間高 {float(sub_c.max()):,.0f} / 低 {float(sub_c.min()):,.0f}"
+        tw_wave_sub = est_target
     c1, c2 = st.columns(2)
     c1.metric("🇹🇼 加權指數", f"{twii['close']:,.0f}", f"{twii['diff']:+,.0f} ({twii['pct']:+.2f}%)")
     c2.metric("🌊 大盤波浪位階", tw_wave_status, tw_wave_sub)
