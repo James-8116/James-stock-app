@@ -149,6 +149,23 @@ def sync_watch(codes, toast=None):
         st.toast(toast)
     st.rerun()
 
+def fmt_tick(p, is_etf=False):
+    """依台股真實升降單位對齊並格式化價格（千金股 5 元整數、500~1000 元整數、50~500 元 1 位小數、50 元以下 2 位小數）"""
+    if p is None or pd.isna(p) or p <= 0:
+        return "—"
+    if is_etf:
+        step = 0.01 if p < 50 else 0.05
+        return f"{round(round(p / step) * step, 2):.2f}"
+    if p >= 1000:
+        return f"{int(round(p / 5.0) * 5)}"
+    if p >= 500:
+        return f"{int(round(p))}"
+    if p >= 100:
+        return f"{round(p * 2) / 2:.1f}"
+    if p >= 50:
+        return f"{round(p, 1):.1f}"
+    step = 0.01 if p < 10 else 0.05
+    return f"{round(round(p / step) * step, 2):.2f}"
 
 # ================= 技術指標與型態 =================
 def calc_rsi(s, p=14):
@@ -1265,27 +1282,30 @@ with t3:
             atr_v = float(calc_atr(df, 14).iloc[-1]) if len(df) >= 15 else cc * 0.025
             atr_v = cc * 0.025 if pd.isna(atr_v) else atr_v
 
+            is_etf = c.startswith("00")
+            ft = lambda v: fmt_tick(v, is_etf)
+
             if cc >= m20 and st_dir == 1:
                 sup_b = max(m5, st_val) if max(m5, st_val) <= cc * 1.01 else m20
-                buy_rng = f"{sup_b * 0.995:.1f}~{sup_b * 1.008:.1f}"
+                buy_rng = f"{ft(sup_b * 0.995)}~{ft(sup_b * 1.008)}"
                 tgt_p = max(h20, cc * 1.065)
-                sell_rng = f"前高 {tgt_p:.1f} / 守ST({st_val:.1f})"
+                sell_rng = f"前高 {ft(tgt_p)} / 守ST({ft(st_val)})"
             else:
                 all_sups = [x for x in (f6, m60, f7, m120, m240, l60) if x is not None and not pd.isna(x) and x > 0]
                 below_sups = [x for x in all_sups if x <= cc * 1.002]
                 if below_sups:
                     sup_b = max(below_sups)
-                    buy_rng = f"{sup_b * 0.99:.1f}~{sup_b * 1.002:.1f}"
+                    buy_rng = f"{ft(sup_b * 0.99)}~{ft(sup_b * 1.002)}"
                 else:
                     fib_ext127 = h60 - (h60 - l60) * 1.272
                     atr_chan = m20 - atr_v * 2.5
                     est_low = max(min(fib_ext127, atr_chan, cc * 0.985), cc * 0.91)
                     est_high = max(min(max(fib_ext127, atr_chan), cc * 0.992), est_low * 1.012)
-                    buy_rng = f"⚡測距 {est_low:.1f}~{est_high:.1f}"
+                    buy_rng = f"⚡測距 {ft(est_low)}~{ft(est_high)}"
                 res_p = m20 if cc < m20 else (st_val if st_dir == -1 else h20)
-                sell_rng = f"觸月線({res_p:.1f})落袋" if cc < m20 else f"壓力 {res_p:.1f} 落袋"
+                sell_rng = f"觸月線({ft(res_p)})落袋" if cc < m20 else f"壓力 {ft(res_p)} 落袋"
 
-            rows.append({"股票": lbl, "現價": f"{'⚡' if c in live else ''}{cc:.1f} ({(cc - pc) / pc * 100:+.1f}%)",
+            rows.append({"股票": lbl, "現價": f"{'⚡' if c in live else ''}{ft(cc)} ({(cc - pc) / pc * 100:+.1f}%)",
                          "買點區間": buy_rng, "目標賣點": sell_rng, "訊號": pat})
             wcharts[lbl] = (df, lbl)
 
