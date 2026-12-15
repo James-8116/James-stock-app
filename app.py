@@ -620,7 +620,7 @@ def render_chart(df, title):
                 <div>
                   <div style="font-size:1.15rem;font-weight:700;">🏦 主力與大戶籌碼追蹤</div>
                   <div style="font-size:1.0rem;font-weight:700;color:{chip['color']};margin-top:4px;">{chip['verdict']}</div>
-                  <div style="font-size:0.8rem;opacity:0.7;margin-top:2px;">集保最新統計日：{chip['hold_date'] or '近4週'}</div>
+                  <div style="font-size:0.8rem;opacity:0.7;margin-top:2px;">籌碼最新統計日：{chip['hold_date'] or '近20日'}</div>
                 </div>
                 <div style="min-width:220px;flex:0 1 280px;">
                   <div style="font-weight:700;color:{chip['color']};margin-bottom:4px;">籌碼多空指標：{chip['score']:+.2f}</div>
@@ -760,7 +760,7 @@ def inst_5d(sid, token):
 
 @st.cache_data(ttl=1800)
 def analyze_chips_detail(sid, token):
-    """抓取 FinMind 集保大戶分級與近20日三大法人動向，判斷主力有沒有跑掉"""
+    """抓取 FinMind 免費開放的三大法人(外資/投信/自營)與融資餘額，判斷主力有沒有跑掉"""
     if not token or not str(sid).isdigit() or str(sid).startswith("00"):
         return None
     try:
@@ -768,56 +768,60 @@ def analyze_chips_detail(sid, token):
         r_inst = requests.get(FINMIND_URL, timeout=7, params={
             "dataset": "TaiwanStockInstitutionalInvestorsBuySell", "data_id": sid, "start_date": start_d, "token": token
         }).json()
-        r_hold = requests.get(FINMIND_URL, timeout=7, params={
-            "dataset": "TaiwanStockHoldingSharesPer", "data_id": sid, "start_date": start_d, "token": token
+        r_margin = requests.get(FINMIND_URL, timeout=7, params={
+            "dataset": "TaiwanStockMarginPurchaseShortSale", "data_id": sid, "start_date": start_d, "token": token
         }).json()
 
-        inst_5, inst_20, f_5, t_5 = 0, 0, 0, 0
+        inst_5, inst_10, inst_20, f_5, t_5, d_5, last_date = 0, 0, 0, 0, 0, 0, ""
+        streak = 0
         if r_inst.get("msg") == "success" and r_inst.get("data"):
             df_i = pd.DataFrame(r_inst["data"])
             df_i["net"] = (df_i["buy"] - df_i["sell"]) / 1000.0
             dates_i = sorted(df_i["date"].unique())
-            d5, d20 = set(dates_i[-5:]), set(dates_i[-20:])
+            if dates_i:
+                last_date = dates_i[-1]
+            d5, d10, d20 = set(dates_i[-5:]), set(dates_i[-10:]), set(dates_i[-20:])
             inst_5 = int(round(df_i[df_i["date"].isin(d5)]["net"].sum()))
+            inst_10 = int(round(df_i[df_i["date"].isin(d10)]["net"].sum()))
             inst_20 = int(round(df_i[df_i["date"].isin(d20)]["net"].sum()))
             f_5 = int(round(df_i[df_i["date"].isin(d5) & df_i["name"].str.contains("Foreign", na=False)]["net"].sum()))
             t_5 = int(round(df_i[df_i["date"].isin(d5) & df_i["name"].str.contains("Investment_Trust", na=False)]["net"].sum()))
+            d_5 = int(round(df_i[df_i["date"].isin(d5) & df_i["name"].str.contains("Dealer", na=False)]["net"].sum()))
+            daily_net = df_i.groupby("date")["net"].sum().reindex(dates_i).fillna(0).tolist()
+            for v in reversed(daily_net):
+                if v > 0 and streak >= 0:
+                    streak += 1
+                elif v < 0 and streak <= 0:
+                    streak -= 1
+                else:
+                    break
 
-        big_pct, big_diff, mid_people_diff, retail_diff, hold_date = 0.0, 0.0, 0, 0.0, ""
-        if r_hold.get("msg") == "success" and r_hold.get("data"):
-            df_h = pd.DataFrame(r_hold["data"])
-            dates_h = sorted(df_h["date"].unique())
-            if len(dates_h) >= 2:
-                hold_date = dates_h[-1]
-                cur_h, prev_h = df_h[df_h["date"] == dates_h[-1]], df_h[df_h["date"] == dates_h[-2]]
-                is_1000 = lambda d: d["HoldingSharesLevel"].astype(str).str.contains("1,000|more", na=False)
-                is_400 = lambda d: d["HoldingSharesLevel"].astype(str).str.contains("400-600|600-800|800-1,000", na=False)
-                is_retail = lambda d: d["HoldingSharesLevel"].astype(str).str.contains("1-999|1,000-5,000|5,001-10,000|10,001-15,000|15,001-20,000|20,001-30,000|30,001-40,000|40,001-50,000", na=False)
-                big_pct = float(cur_h[is_1000(cur_h)]["percent"].sum())
-                big_diff = round(big_pct - float(prev_h[is_1000(prev_h)]["percent"].sum()), 2)
-                mid_people_diff = int(cur_h[is_400(cur_h)]["people"].sum() - prev_h[is_400(prev_h)]["people"].sum())
-                retail_diff = round(float(cur_h[is_retail(cur_h)]["percent"].sum()) - float(prev_h[is_retail(prev_h)]["percent"].sum()), 2)
+        m_diff5, m_bal = 0, 0
+        if r_margin.get("msg") == "success" and r_margin.get("data"):
+            df_m = pd.DataFrame(r_margin["data"]).sort_values("date")
+            if len(df_m) >= 6:
+                m_bal = int(df_m["MarginPurchaseTodayBalance"].iloc[-1])
+                m_diff5 = int(m_bal - df_m["MarginPurchaseTodayBalance"].iloc[-6])
 
-        score = 0.0
-        score += max(min(big_diff * 0.45, 0.45), -0.45)
-        score += max(min(inst_5 / 3000.0, 0.35), -0.35)
-        score += max(min(inst_20 / 10000.0, 0.20), -0.20)
+        # 綜合計算主力動向分數 (-1.0 ~ +1.0)
+        score = max(min(inst_5 / 2500.0, 0.45), -0.45) + max(min(inst_20 / 8000.0, 0.35), -0.35) - max(min(m_diff5 / 2000.0, 0.20), -0.20)
         score = round(max(min(score, 1.0), -1.0), 2)
 
         if score >= 0.20:
-            verdict, color = "🟢 主力吸貨集中 — 籌碼偏多（沒跑）", "#16A34A"
+            verdict, color = "🟢 主力法人持續吃貨 — 籌碼偏多（沒跑）", "#16A34A"
         elif score <= -0.20:
-            verdict, color = "🔴 大戶減碼倒貨 — 主力有跑掉跡象", "#DC2626"
+            verdict, color = "🔴 法人連續倒貨／散戶融資接刀 — 主力有跑掉跡象", "#DC2626"
         else:
-            verdict, color = "🟡 法人輪動／集中度維穩 — 中性偏穩", "#D97706"
+            verdict, color = "🟡 土洋對作／籌碼換手整理 — 中性觀察", "#D97706"
 
+        streak_txt = f"連買 {streak} 日" if streak > 0 else (f"連賣 {abs(streak)} 日" if streak < 0 else "買賣互見")
+        margin_txt = f"融資近5日 <b>{m_diff5:+,} 張</b>（餘額 {m_bal:,} 張，{'散戶融資增、籌碼轉亂' if m_diff5 > 200 else ('融資減肥、籌碼安定' if m_diff5 < -200 else '水位穩定')}）"
         bullets = [
-            f"<b>千張大戶持股</b> 目前佔比 <b>{big_pct:.2f}%</b>（近週變動 <b>{big_diff:+.2f}pp</b>），{'大戶持續吃貨集中' if big_diff > 0 else ('大戶逢高調節倒貨' if big_diff < 0 else '持股水位持平')}。",
-            f"<b>中實戶與散戶</b> 400~1000張中實戶人數 <b>{mid_people_diff:+d} 戶</b>、散戶持股佔比 <b>{retail_diff:+.2f}pp</b>（{'散戶接刀、籌碼轉散' if retail_diff > 0.2 and big_diff < 0 else '籌碼流向穩定'}）。",
-            f"<b>三大法人近 5 日</b> 合計 <b>{inst_5:+,} 張</b>（外資 {f_5:+,} 張、投信 {t_5:+,} 張）；<b>近 20 日</b>累計 <b>{inst_20:+,} 張</b>。",
+            f"<b>三大法人近 5 日</b> 合計 <b>{inst_5:+,} 張</b>（<b>{streak_txt}</b>），其中外資 {f_5:+,} 張、投信 {t_5:+,} 張、自營 {d_5:+,} 張。",
+            f"<b>中長線波段籌碼</b> 近 10 日累計 <b>{inst_10:+,} 張</b>、近 20 日累計 <b>{inst_20:+,} 張</b>（{'波段大戶持續布局' if inst_20 > 0 else '波段資金持續撤出'}）。",
+            f"<b>散戶融資動向</b> {margin_txt}。",
         ]
-        return {"score": score, "verdict": verdict, "color": color, "bullets": bullets, "hold_date": hold_date,
-                "big_pct": big_pct, "big_diff": big_diff, "inst_5": inst_5}
+        return {"score": score, "verdict": verdict, "color": color, "bullets": bullets, "hold_date": last_date}
     except Exception:
         return None
 
