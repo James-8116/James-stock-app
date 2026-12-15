@@ -4,7 +4,6 @@ import pandas as pd
 import numpy as np
 from datetime import datetime, timedelta, timezone, time as dtime
 from flask import Flask, request
-
 app = Flask(__name__)
 
 # ================= 環境變數與自選股設定 =================
