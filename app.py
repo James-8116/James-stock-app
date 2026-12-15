@@ -1002,38 +1002,34 @@ if twii:
 
         if len(pivs) >= 3:
             p1, p2, p3 = pivs[-3], pivs[-2], pivs[-1]
-            if tr_w == 1:  # 目前往上：p1(L) -> p2(H) -> p3(L) -> 往上衝向 lp(目前高點)
-                if p3[1] > p1[1]:
+            if tr_w == 1:  # 目前往上：p1(L) -> p2(H) -> p3(L) -> 往上衝
+                if p3[1] > p1[1] and not is_bear:
                     wave_name = "主升第3浪推進"
                     w1_rise = p2[1] - p1[1]
-                    t1, t2 = p3[1] + w1_rise * 1.618, p3[1] + w1_rise * 2.0
-                    est_target = f"🎯主升目標：{t1:,.0f} ~ {t2:,.0f}"
+                    est_target = f"🎯主升目標：{p3[1] + w1_rise * 1.618:,.0f} ~ {p3[1] + w1_rise * 2.0:,.0f}"
                 else:
                     wave_name = "初升第1浪 / B浪反彈"
                     a_drop = p2[1] - p3[1]
-                    t1, t2 = p3[1] + a_drop * 0.5, p3[1] + a_drop * 0.618
-                    est_target = f"🎯反彈壓力：{t1:,.0f} ~ {t2:,.0f}"
-            else:  # 目前往下：p1(H) -> p2(L) -> p3(H, B浪高) -> 往下殺向 lp(目前低點)
-                if p3[1] < p1[1]:
+                    est_target = f"🎯反彈壓力：{p3[1] + a_drop * 0.5:,.0f} ~ {p3[1] + a_drop * 0.618:,.0f}"
+            else:  # 目前往下：p1(H) -> p2(L) -> p3(H) -> 往下殺
+                # 若 B 浪高點低於前高(p3 < p1)，或已跌破前波低點(curr_idx < p2)，皆視為空頭修正浪
+                if p3[1] < p1[1] or curr_idx < p2[1]:
                     wave_name = "修正C浪趕底"
-                    a_drop = p1[1] - p2[1]  # A浪真實跌幅 (p1高 - p2低)
-                    b_top = p3[1]           # B浪反彈高點 (p3高)
-                    t_100 = b_top - a_drop * 1.0
-                    t_138 = b_top - a_drop * 1.382
-                    t_161 = b_top - a_drop * 1.618
-                    if curr_idx < t_100:
-                        est_target = f"🎯延伸落點：{t_138:,.0f} ~ {t_161:,.0f}"
-                    else:
-                        est_target = f"🎯預估落點：{t_100:,.0f} ~ {t_138:,.0f}"
+                    a_drop = (p1[1] - p2[1]) if p3[1] < p1[1] else (p3[1] - p2[1])
+                    b_top = p3[1]
+                    for mult in (1.0, 1.272, 1.382, 1.618, 2.0, 2.618):
+                        t_low = b_top - a_drop * mult
+                        if t_low < curr_idx * 0.995:  # 自動找到「低於現價」的下一道費波那契滿足點
+                            t_deep = b_top - a_drop * (mult + 0.236)
+                            est_target = f"🎯下檔測距({mult:.2f}x)：{t_low:,.0f} ~ {t_deep:,.0f}"
+                            break
                 else:
                     wave_name = "第2/4浪回檔"
                     up_rise = p3[1] - p2[1]
-                    t1, t2 = p3[1] - up_rise * 0.382, p3[1] - up_rise * 0.618
-                    est_target = f"🎯支撐區間：{t1:,.0f} ~ {t2:,.0f}"
-        elif len(pivs) >= 1 and tr_w == -1:  # 若一路急跌、中間反彈幅度不足未形成3個轉折
+                    est_target = f"🎯支撐區間：{p3[1] - up_rise * 0.382:,.0f} ~ {p3[1] - up_rise * 0.618:,.0f}"
+        elif len(pivs) >= 1 and tr_w == -1:
             wave_name = "主跌浪趕底"
-            hi_top = pivs[-1][1]
-            drop_so_far = hi_top - curr_idx
+            drop_so_far = pivs[-1][1] - curr_idx
             est_target = f"🎯下檔測距：{curr_idx - drop_so_far * 0.382:,.0f} ~ {curr_idx - drop_so_far * 0.618:,.0f}"
 
         tw_wave_status = f"{wave_name} ({pos_pct:.0f}%)"
