@@ -172,26 +172,30 @@ def get_stock_name(stock_id):
             pass
     return STOCK_NAME_CACHE.get(stock_id, stock_id)
 def get_big_holder_diff(sid):
-    """查詢 FinMind 最新兩週千張大戶持股比例與增減，判斷主力有沒有跑掉"""
+    """查詢 FinMind 免費開放的近20日法人累計與近5日融資增減，判斷主力有沒有跑掉"""
     if not FINMIND_TOKEN or not str(sid).isdigit() or str(sid).startswith("00"):
         return None
     try:
         start_d = (datetime.now() - timedelta(days=35)).strftime("%Y-%m-%d")
-        res = requests.get(FINMIND_URL, timeout=6, params={
-            "dataset": "TaiwanStockHoldingSharesPer", "data_id": sid, "start_date": start_d, "token": FINMIND_TOKEN
+        r_i = requests.get(FINMIND_URL, timeout=5, params={
+            "dataset": "TaiwanStockInstitutionalInvestorsBuySell", "data_id": sid, "start_date": start_d, "token": FINMIND_TOKEN
         }).json()
-        if res.get("msg") == "success" and res.get("data"):
-            df_h = pd.DataFrame(res["data"])
-            dates_h = sorted(df_h["date"].unique())
-            if len(dates_h) >= 2:
-                cur_h, prev_h = df_h[df_h["date"] == dates_h[-1]], df_h[df_h["date"] == dates_h[-2]]
-                is_1000 = lambda d: d["HoldingSharesLevel"].astype(str).str.contains("1,000|more", na=False)
-                pct_now = float(cur_h[is_1000(cur_h)]["percent"].sum())
-                diff = round(pct_now - float(prev_h[is_1000(prev_h)]["percent"].sum()), 2)
-                return pct_now, diff
+        r_m = requests.get(FINMIND_URL, timeout=5, params={
+            "dataset": "TaiwanStockMarginPurchaseShortSale", "data_id": sid, "start_date": start_d, "token": FINMIND_TOKEN
+        }).json()
+        inst20, mdiff5 = 0, 0
+        if r_i.get("msg") == "success" and r_i.get("data"):
+            df_i = pd.DataFrame(r_i["data"])
+            df_i["net"] = (df_i["buy"] - df_i["sell"]) / 1000.0
+            d20 = set(sorted(df_i["date"].unique())[-20:])
+            inst20 = int(round(df_i[df_i["date"].isin(d20)]["net"].sum()))
+        if r_m.get("msg") == "success" and r_m.get("data"):
+            df_m = pd.DataFrame(r_m["data"]).sort_values("date")
+            if len(df_m) >= 6:
+                mdiff5 = int(df_m["MarginPurchaseTodayBalance"].iloc[-1] - df_m["MarginPurchaseTodayBalance"].iloc[-6])
+        return inst20, mdiff5
     except Exception:
-        pass
-    return None
+        return None
 
 def fetch_realtime_quote(stock_id):
     """證交所/櫃買盤中即時報價 (MIS API)，失敗時安全回傳 None"""
@@ -772,12 +776,12 @@ def build_stock_reply_card(s, in_watchlist=False):
     is_etf = sid.startswith("00")
     bh = get_big_holder_diff(sid) if not is_etf else None
     if bh:
-        bpct, bdiff = bh
-        big_color = "#D32F2F" if bdiff > 0 else ("#2E7D32" if bdiff < 0 else "#475569")
-        big_tag = "✅主力吃貨" if bdiff > 0 else ("⚠️大戶倒貨(有跑)" if bdiff < 0 else "持平")
-        big_text = f"👥 千張大戶：{bpct:.2f}% ({bdiff:+.2f}pp)｜{big_tag}"
+        inst20, mdiff5 = bh
+        big_color = "#D32F2F" if inst20 > 0 else ("#2E7D32" if inst20 < 0 else "#475569")
+        big_tag = "✅波段吃貨" if (inst20 > 0 and mdiff5 <= 0) else ("⚠️主力撤出(有跑)" if inst20 < 0 else "籌碼換手")
+        big_text = f"👥 20日法人：{inst20:+,}張 / 融資5日：{mdiff5:+,}張｜{big_tag}"
     else:
-        big_color, big_text = "#475569", "👥 千張大戶：ETF無集保分級" if is_etf else "👥 千張大戶：更新中"
+        big_color, big_text = "#475569", "👥 籌碼動向：ETF無融資分級" if is_etf else "👥 籌碼動向：盤後更新中"
     
     ft = lambda v: fmt_tick(v, is_etf)
     ma240_txt = ft(s["ma240"])
