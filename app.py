@@ -512,7 +512,7 @@ def render_chart(df, title):
         fig.add_trace(go.Scatter(x=bx, y=by, mode="markers+text", name="買點", text=bt, textposition="bottom center", textfont=dict(color="#DC2626", size=11), marker=dict(symbol="triangle-up", size=11, color="#EF4444")))
     if sx:
         fig.add_trace(go.Scatter(x=sx, y=sy, mode="markers+text", name="賣點", text=stxt, textposition="top center", textfont=dict(color="#15803D", size=11), marker=dict(symbol="triangle-down", size=11, color="#16A34A")))
-    # 🌊 先計算自適應波浪高低點（隨「K 線天數」切換自動連動重算 Fib）
+    # 🌊 先計算自適應波浪高低點（以波浪轉折點計算 Fib，精準抓當下波段買賣點）
     w_scales = st.session_state.get("wave_cfg") or (
         (R["wave_short_days"], R["wave_short_scale"], "中短"),
         (R["wave_long_days"], R["wave_long_scale"], "大浪"),
@@ -521,26 +521,25 @@ def render_chart(df, title):
     atr_pct = (atr_v / max(float(df["Close"].iloc[-1]), 1e-6)) if not pd.isna(atr_v) else 0.025
     base_zz = min(max(atr_pct * 3.2, 0.04), 0.14)
     view_start = df.index[-lb]
-    fib_hi, fib_lo, fib_tag = hw, lw, f"[近{lb}日] "  # 預設貼合目前畫面天數的高低點
+    fib_hi, fib_lo, fib_tag, wave_is_down = hw, lw, "", False
     labeled = set()
 
-    # 畫面天數 <= 120 日時只看「中短浪」；切到 180 日時才納入「大浪」，且回溯不超過畫面天數 lb
+    # <= 120 日顯示「中短浪」波段買賣點；180 日顯示「大浪」波段買賣點（大浪不截斷回溯天數）
     active_scales = [w_scales[0]] if lb <= 120 else list(w_scales)
     for lookback, scale, lvl_tag in active_scales:
-        eff_lb = min(int(lookback), lb)
-        if len(df) < max(eff_lb // 2, 25):
+        if len(df) < max(int(lookback) // 2, 40):
             continue
-        zz = min(max(base_zz * scale, 0.035), 0.16)
-        w_df = df.iloc[-eff_lb:]
+        zz = min(max(base_zz * scale, 0.035), 0.18)
+        w_df = df.iloc[-int(lookback):]
         pivots, trend_w, last_p, last_i = _zigzag(w_df, zz)
         pivots.append(("H" if trend_w == 1 else "L", last_i, last_p))
 
-        # 只有當波浪轉折確實落在目前視窗內且有效時，才更新 Fib
+        # 以該時間尺度「最新一組波浪轉折」計算買賣點 Fib（大浪優先於中短浪）
         if len(pivots) >= 2:
             p_prev, p_last = pivots[-2][2], pivots[-1][2]
-            if max(p_prev, p_last) <= hw * 1.02 and min(p_prev, p_last) >= lw * 0.98:
-                fib_hi, fib_lo = max(p_prev, p_last), min(p_prev, p_last)
-                fib_tag = f"[{lvl_tag}] "
+            fib_hi, fib_lo = max(p_prev, p_last), min(p_prev, p_last)
+            wave_is_down = p_prev > p_last  # 高點跌向低點＝空頭修正浪（Fib 為反彈賣點壓力）
+            fib_tag = f"[{lvl_tag}] "
 
         vis_piv = []
         for t, i, p in pivots:
@@ -562,11 +561,13 @@ def render_chart(df, title):
                 name=f"🌊{lvl_tag}波浪",
             ))
 
-    # 依當前視窗與波浪高低點重算 Fib 0.500 / 0.618 / 0.786（並套用台股升降單位）
+    # 依波浪轉折高低點計算買賣目標價（並套用台股升降單位）
     is_etf_chart = str(title).strip().startswith("00")
     ft_c = lambda v: fmt_tick(v, is_etf_chart)
     fib_sw = max(fib_hi - fib_lo, 1e-6)
-    for r, nm, col in [(0.5, "Fib 0.500", "#8B5CF6"), (0.618, "Fib 0.618", "#EC4899"), (0.786, "防守 0.786", "#64748B")]:
+    lvl_names = [("Fib 0.500", "反彈賣壓0.5"), ("Fib 0.618", "強壓賣點0.618"), ("防守 0.786", "極限0.786")] if wave_is_down else \
+                [("Fib 0.500", "回檔買點0.5"), ("Fib 0.618", "黃金買點0.618"), ("防守 0.786", "防守停損0.786")]
+    for (r, col), (_, nm) in zip([(0.5, "#8B5CF6"), (0.618, "#EC4899"), (0.786, "#64748B")], lvl_names):
         v = fib_hi - fib_sw * r
         fig.add_hline(y=v, line_dash="dash", line_color=col, line_width=1, annotation_text=f"{fib_tag}{nm} ({ft_c(v)})", annotation_position="top left")
     latest_st, latest_dir = float(st_line_full.iloc[-1]), int(st_dir_full.iloc[-1])
