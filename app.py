@@ -524,7 +524,7 @@ def render_chart(df, title):
     fib_hi, fib_lo, fib_tag, wave_is_down = hw, lw, "", False
     labeled = set()
 
-    # <= 120 日顯示「中短浪」波段買賣點；180 日顯示「大浪」波段買賣點（大浪不截斷回溯天數）
+    # 永遠同時保留「中短波浪」與「大浪波浪」圖例，且大浪不截斷回溯天數
     active_scales = list(w_scales)
     for lookback, scale, lvl_tag in active_scales:
         if len(df) < max(int(lookback) // 2, 40):
@@ -538,7 +538,7 @@ def render_chart(df, title):
         if len(pivots) >= 2:
             p_prev, p_last = pivots[-2][2], pivots[-1][2]
             fib_hi, fib_lo = max(p_prev, p_last), min(p_prev, p_last)
-            wave_is_down = p_prev > p_last  # 高點跌向低點＝空頭修正浪（Fib 為反彈賣點壓力）
+            wave_is_down = p_prev > p_last
             fib_tag = f"[{lvl_tag}] "
 
         vis_piv = []
