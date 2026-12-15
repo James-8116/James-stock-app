@@ -1328,7 +1328,7 @@ with t3:
     _fit_w = lambda col: min(max(
          max([sum(2 if ord(ch) > 127 else 1 for ch in str(v)) for v in [col] + df_watch[col].tolist()]) * 8 + 24,
          75), 260)
-        sel_event = st.dataframe(
+    sel_event = st.dataframe(
             df_watch,
             use_container_width=True,
             hide_index=True,
