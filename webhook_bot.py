@@ -52,7 +52,7 @@ STOP_M, DIS_M = _m(-R["close_stop"]), _m(-R["disaster_stop"])
 BE_PCT, STOP_PCT, DIS_PCT = f"{R['be_trigger'] * 100:.1f}", f"{R['close_stop'] * 100:.1f}", f"{R['disaster_stop'] * 100:.1f}"
 
 DEFAULT_WATCHLIST = ["2330", "2317", "2454", "2303", "2382", "3231", "2603", "2881", "2882", "3017"]
-BASE_WATCHLIST = [s.strip() for s in re.split(r"[,，\s]+", os.environ.get("WATCHLIST", "").strip()) if re.fullmatch(r"\d{4}", s.strip())] or DEFAULT_WATCHLIST
+BASE_WATCHLIST = [s.strip().upper() for s in re.split(r"[,，\s]+", os.environ.get("WATCHLIST", "").strip()) if re.fullmatch(r"(?:00\d{3,4}[A-Za-z]?|\d{4})", s.strip())] or DEFAULT_WATCHLIST
 
 import base64
 
@@ -890,8 +890,7 @@ def send_line_reply(reply_token, user_id, messages):
 
 
 def _codes(text):
-    return list(dict.fromkeys(re.findall(r"\b(\d{4})\b", text)))
-
+    return list(dict.fromkeys(m.upper() for m in re.findall(r"(?<![0-9A-Za-z])(00\d{3,4}[A-Za-z]?|\d{4})(?![0-9A-Za-z])", text)))
 
 def _fmt_ids(ids):
     return [f"{sid} {get_stock_name(sid)}" for sid in ids]
