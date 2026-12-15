@@ -719,7 +719,23 @@ def touch_alerts(df_done, q):
     return out
 
 
+_ALERT_SHA = None
+
+
 def load_alert_state(today):
+    global _ALERT_SHA
+    if GH_TOKEN and GH_REPO:
+        try:
+            r = requests.get(f"{GH_API_BASE}{GH_REPO}/contents/alert_state.json",
+                             headers={"Authorization": f"token {GH_TOKEN}", "Accept": "application/vnd.github.v3+json"}, timeout=6)
+            if r.status_code == 200:
+                data = r.json()
+                _ALERT_SHA = data["sha"]
+                st = json.loads(base64.b64decode(data["content"]).decode("utf-8"))
+                if st.get("date") == today and isinstance(st.get("sent"), list):
+                    return st
+        except Exception as e:
+            print("讀取雲端 alert_state 失敗：", e)
     try:
         with open(ALERT_STATE_FILE, encoding="utf-8") as f:
             st = json.load(f)
@@ -728,7 +744,6 @@ def load_alert_state(today):
     except Exception:
         pass
     return {"date": today, "sent": []}
-
 
 def build_alert_payload(items, twii, now):
     """items: [(代號, 名稱, 現價文字, 類型, 標籤, 說明)]"""
@@ -807,8 +822,19 @@ def alert_main():
         state["sent"] += keys
         with open(ALERT_STATE_FILE, "w", encoding="utf-8") as f:
             json.dump(state, f, ensure_ascii=False, indent=1)
-
-
+        if GH_TOKEN and GH_REPO:
+            try:
+                payload = {
+                    "message": f"Update alert_state ({now:%Y-%m-%d %H:%M})",
+                    "content": base64.b64encode(json.dumps(state, ensure_ascii=False, indent=1).encode("utf-8")).decode("utf-8"),
+                }
+                if _ALERT_SHA:
+                    payload["sha"] = _ALERT_SHA
+                requests.put(f"{GH_API_BASE}{GH_REPO}/contents/alert_state.json",
+                             headers={"Authorization": f"token {GH_TOKEN}", "Accept": "application/vnd.github.v3+json"},
+                             json=payload, timeout=8)
+            except Exception as e:
+                print("同步雲端 alert_state 失敗：", e)
 def main():
     twii = get_twii(60)
     is_bear = bool(twii and twii["close"] < twii["ma60"])
