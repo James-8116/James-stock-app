@@ -1214,90 +1214,95 @@ with t3:
             q = st.query_params.get("watch", "")
             st.session_state["wcodes"] = [parse_code(x) for x in q.split(",") if parse_code(x)] if q else ["2330", "2303"]
 
-    live, live_ts = get_live(tuple(st.session_state["wcodes"])) if st.session_state.get("live_on") else ({}, "")
-    if st.session_state.get("live_on"):
-        if live:
-            st.caption(f"⚡ 即時報價 {live_ts}（{len(live)}/{len(st.session_state['wcodes'])} 檔）")
-        else:
-            st.warning("⚠️ 即時報價取得失敗，暫用日K資料")
+    _now_tw = datetime.now(timezone.utc) + timedelta(hours=8)
+    _is_open = _now_tw.weekday() < 5 and (dtime(9, 0) <= _now_tw.time() <= dtime(13, 35))
 
-    WCOLS = ["股票", "現價", "買點區間", "目標賣點", "訊號"]
-    rows, wcharts, vcodes = [], {}, []
-    for c in st.session_state["wcodes"]:
-        df = dl_single(c)
-        if len(df) < 60:
-            continue
-        vcodes.append(c)
-        if c in live:
-            df = merge_live(df, live[c])
-        lbl = f"{c} {c2n.get(c, '')}".strip()
-        cc, pc = float(df["Close"].iloc[-1]), float(df["Close"].iloc[-2])
-        m5 = float(df["Close"].rolling(5).mean().iloc[-1])
-        m20, m60, rsi = float(df["Close"].rolling(20).mean().iloc[-1]), float(df["Close"].rolling(60).mean().iloc[-1]), float(calc_rsi(df["Close"], 14).iloc[-1])
-        h20 = float(df["High"].iloc[-20:].max())
-        h60, l60 = float(df["High"].iloc[-60:].max()), float(df["Low"].iloc[-60:].min())
-        f6, f7 = h60 - (h60 - l60) * 0.618, h60 - (h60 - l60) * 0.786
-        st_line_s, st_dir_s = calc_supertrend(df, period=10, multiplier=3.0)
-        st_val, st_dir, prev_dir = float(st_line_s.iloc[-1]), int(st_dir_s.iloc[-1]), int(st_dir_s.iloc[-2])
-        st_flip = st_dir == 1 and prev_dir == -1
-        bt, _ = detect_patterns(df, True)
-        if st_flip:
-            bt = ["🟢ST翻綠"] + bt
-        stags = detect_sell(df)
-        pat = " ".join([f"▼{x}" for x in stags] + [f"▲{x}" for x in bt]) or "—"
-        stat = (f"🚨賣訊({'/'.join(stags)})" if stags else "🟢ST剛翻綠" if st_flip else "⚠️破0.786" if cc < f7
-                else "🔻季線下" if cc < m60 else "🧲超賣" if rsi <= 30 else "🟢守穩")
-
-        # 動態計算明確的「買點區間」與「目標賣點」（破底股自動改用 ATR 通道＋波浪測距估算低接買點）
-        m120 = float(df["Close"].rolling(120).mean().iloc[-1]) if len(df) >= 120 else None
-        m240 = float(df["Close"].rolling(240).mean().iloc[-1]) if len(df) >= 240 else None
-        atr_v = float(calc_atr(df, 14).iloc[-1]) if len(df) >= 15 else cc * 0.025
-        atr_v = cc * 0.025 if pd.isna(atr_v) else atr_v
-
-        if cc >= m20 and st_dir == 1:
-            sup_b = max(m5, st_val) if max(m5, st_val) <= cc * 1.01 else m20
-            buy_rng = f"{sup_b * 0.995:.1f}~{sup_b * 1.008:.1f}"
-            tgt_p = max(h20, cc * 1.065)
-            sell_rng = f"前高 {tgt_p:.1f} / 守ST({st_val:.1f})"
-        else:
-            all_sups = [x for x in (f6, m60, f7, m120, m240, l60) if x is not None and not pd.isna(x) and x > 0]
-            below_sups = [x for x in all_sups if x <= cc * 1.002]
-            if below_sups:
-                sup_b = max(below_sups)
-                buy_rng = f"{sup_b * 0.99:.1f}~{sup_b * 1.002:.1f}"
+    @st.fragment(run_every=30 if _is_open else None)
+    def render_watchlist_live():
+        live, live_ts = get_live(tuple(st.session_state["wcodes"])) if (_is_open or st.session_state.get("live_on")) else ({}, "")
+        if _is_open or st.session_state.get("live_on"):
+            if live:
+                st.caption(f"⚡ {'盤中自動更新中（每30秒）' if _is_open else '即時報價'} {live_ts}（{len(live)}/{len(st.session_state['wcodes'])} 檔）")
             else:
-                fib_ext127 = h60 - (h60 - l60) * 1.272
-                atr_chan = m20 - atr_v * 2.5
-                est_low = max(min(fib_ext127, atr_chan, cc * 0.985), cc * 0.91)
-                est_high = max(min(max(fib_ext127, atr_chan), cc * 0.992), est_low * 1.012)
-                buy_rng = f"⚡測距 {est_low:.1f}~{est_high:.1f}"
-            res_p = m20 if cc < m20 else (st_val if st_dir == -1 else h20)
-            sell_rng = f"觸月線({res_p:.1f})落袋" if cc < m20 else f"壓力 {res_p:.1f} 落袋"
+                st.warning("⚠️ 即時報價取得失敗，暫用日K資料")
 
-        rows.append({"股票": lbl, "現價": f"{'⚡' if c in live else ''}{cc:.1f} ({(cc - pc) / pc * 100:+.1f}%)",
-                     "買點區間": buy_rng, "目標賣點": sell_rng, "訊號": pat})
-        wcharts[lbl] = (df, lbl)
+        WCOLS = ["股票", "現價", "買點區間", "目標賣點", "訊號"]
+        rows, wcharts, vcodes = [], {}, []
+        for c in st.session_state["wcodes"]:
+            df = dl_single(c)
+            if len(df) < 60:
+                continue
+            vcodes.append(c)
+            if c in live:
+                df = merge_live(df, live[c])
+            lbl = f"{c} {c2n.get(c, '')}".strip()
+            cc, pc = float(df["Close"].iloc[-1]), float(df["Close"].iloc[-2])
+            m5 = float(df["Close"].rolling(5).mean().iloc[-1])
+            m20, m60, rsi = float(df["Close"].rolling(20).mean().iloc[-1]), float(df["Close"].rolling(60).mean().iloc[-1]), float(calc_rsi(df["Close"], 14).iloc[-1])
+            h20 = float(df["High"].iloc[-20:].max())
+            h60, l60 = float(df["High"].iloc[-60:].max()), float(df["Low"].iloc[-60:].min())
+            f6, f7 = h60 - (h60 - l60) * 0.618, h60 - (h60 - l60) * 0.786
+            st_line_s, st_dir_s = calc_supertrend(df, period=10, multiplier=3.0)
+            st_val, st_dir, prev_dir = float(st_line_s.iloc[-1]), int(st_dir_s.iloc[-1]), int(st_dir_s.iloc[-2])
+            st_flip = st_dir == 1 and prev_dir == -1
+            bt, _ = detect_patterns(df, True)
+            if st_flip:
+                bt = ["🟢ST翻綠"] + bt
+            stags = detect_sell(df)
+            pat = " ".join([f"▼{x}" for x in stags] + [f"▲{x}" for x in bt]) or "—"
 
-    df_watch = pd.DataFrame(rows) if rows else pd.DataFrame(columns=WCOLS)
-    sel_event = st.dataframe(
-        df_watch,
-        use_container_width=True,
-        hide_index=True,
-        on_select="rerun",
-        selection_mode="single-row",
-        key="watch_table_sel",
-    )
+            m120 = float(df["Close"].rolling(120).mean().iloc[-1]) if len(df) >= 120 else None
+            m240 = float(df["Close"].rolling(240).mean().iloc[-1]) if len(df) >= 240 else None
+            atr_v = float(calc_atr(df, 14).iloc[-1]) if len(df) >= 15 else cc * 0.025
+            atr_v = cc * 0.025 if pd.isna(atr_v) else atr_v
 
-    with st.expander("✏️ 編輯自選股清單（新增 / 刪除）"):
-        edf = st.data_editor(df_watch[["股票"]], num_rows="dynamic", use_container_width=True, hide_index=True, key="watch_editor")
-        ncodes = [parse_code(r.get("股票")) for _, r in edf.iterrows() if parse_code(r.get("股票"))]
-        ncodes = list(dict.fromkeys([c for c in ncodes if len(dl_single(c)) >= 60]))
-        if ncodes != vcodes:
-            sync_watch(ncodes)
+            if cc >= m20 and st_dir == 1:
+                sup_b = max(m5, st_val) if max(m5, st_val) <= cc * 1.01 else m20
+                buy_rng = f"{sup_b * 0.995:.1f}~{sup_b * 1.008:.1f}"
+                tgt_p = max(h20, cc * 1.065)
+                sell_rng = f"前高 {tgt_p:.1f} / 守ST({st_val:.1f})"
+            else:
+                all_sups = [x for x in (f6, m60, f7, m120, m240, l60) if x is not None and not pd.isna(x) and x > 0]
+                below_sups = [x for x in all_sups if x <= cc * 1.002]
+                if below_sups:
+                    sup_b = max(below_sups)
+                    buy_rng = f"{sup_b * 0.99:.1f}~{sup_b * 1.002:.1f}"
+                else:
+                    fib_ext127 = h60 - (h60 - l60) * 1.272
+                    atr_chan = m20 - atr_v * 2.5
+                    est_low = max(min(fib_ext127, atr_chan, cc * 0.985), cc * 0.91)
+                    est_high = max(min(max(fib_ext127, atr_chan), cc * 0.992), est_low * 1.012)
+                    buy_rng = f"⚡測距 {est_low:.1f}~{est_high:.1f}"
+                res_p = m20 if cc < m20 else (st_val if st_dir == -1 else h20)
+                sell_rng = f"觸月線({res_p:.1f})落袋" if cc < m20 else f"壓力 {res_p:.1f} 落袋"
 
-    if wcharts:
-        st.divider()
-        sel_rows = sel_event.selection.rows if sel_event and sel_event.selection else []
-        sel_idx = sel_rows[0] if (sel_rows and sel_rows[0] < len(rows)) else 0
-        target_lbl = rows[sel_idx]["股票"]
-        render_chart(*wcharts[target_lbl])
+            rows.append({"股票": lbl, "現價": f"{'⚡' if c in live else ''}{cc:.1f} ({(cc - pc) / pc * 100:+.1f}%)",
+                         "買點區間": buy_rng, "目標賣點": sell_rng, "訊號": pat})
+            wcharts[lbl] = (df, lbl)
+
+        df_watch = pd.DataFrame(rows) if rows else pd.DataFrame(columns=WCOLS)
+        sel_event = st.dataframe(
+            df_watch,
+            use_container_width=True,
+            hide_index=True,
+            on_select="rerun",
+            selection_mode="single-row",
+            key="watch_table_sel",
+        )
+
+        with st.expander("✏️ 編輯自選股清單（新增 / 刪除）"):
+            edf = st.data_editor(df_watch[["股票"]], num_rows="dynamic", use_container_width=True, hide_index=True, key="watch_editor")
+            ncodes = [parse_code(r.get("股票")) for _, r in edf.iterrows() if parse_code(r.get("股票"))]
+            ncodes = list(dict.fromkeys([c for c in ncodes if len(dl_single(c)) >= 60]))
+            if ncodes != vcodes:
+                sync_watch(ncodes)
+
+        if wcharts:
+            st.divider()
+            sel_rows = sel_event.selection.rows if sel_event and sel_event.selection else []
+            sel_idx = sel_rows[0] if (sel_rows and sel_rows[0] < len(rows)) else 0
+            target_lbl = rows[sel_idx]["股票"]
+            render_chart(*wcharts[target_lbl])
+
+    render_watchlist_live()
+
