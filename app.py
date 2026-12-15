@@ -1260,8 +1260,8 @@ with t3:
 
     @st.fragment(run_every=30 if _is_open else None)
     def render_watchlist_live():
-        live, live_ts = get_live(tuple(st.session_state["wcodes"])) if (_is_open or st.session_state.get("live_on")) else ({}, "")
-        if _is_open or st.session_state.get("live_on"):
+        live, live_ts = get_live(tuple(st.session_state["wcodes"]))
+        if True:
             if live:
                 st.caption(f"⚡ {'盤中自動更新中（每30秒）' if _is_open else '即時報價'} {live_ts}（{len(live)}/{len(st.session_state['wcodes'])} 檔）")
             else:
