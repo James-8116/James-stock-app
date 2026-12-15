@@ -1332,7 +1332,13 @@ with t3:
             height=420,
             on_select="rerun",
             selection_mode=["multi-row", "single-cell"],
-            column_config={"股票": st.column_config.TextColumn("股票 (點選看K線)", pinned=True)},
+            column_config={
+                "股票": st.column_config.TextColumn("股票", width="small", pinned=True),
+                "現價": st.column_config.TextColumn("現價", width="small"),
+                "買點區間": st.column_config.TextColumn("買點區間", width="small"),
+                "目標賣點": st.column_config.TextColumn("目標賣點", width="small"),
+                "訊號": st.column_config.TextColumn("訊號", width="large"),
+            },
             key="watch_table_sel",
         )
 
