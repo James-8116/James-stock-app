@@ -688,13 +688,14 @@ def dl_market(tickers):
 
 
 @st.cache_data(ttl=300)
+@st.cache_data(ttl=300)
 def dl_single(code):
     df = yf.download(f"{code}.TW", period="2y", progress=False, auto_adjust=True)
     if df.empty:
         df = yf.download(f"{code}.TWO", period="2y", progress=False, auto_adjust=True)
     if isinstance(df.columns, pd.MultiIndex):
         df.columns = df.columns.get_level_values(0)
-    return df
+    return df.dropna(subset=["Close"])
 
 
 def inst_5d(sid, token):
