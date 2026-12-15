@@ -608,6 +608,7 @@ def render_chart(df, title):
         },
     )
     # 🏦 在 K 線圖下方自動顯示「主力與大戶籌碼面板」
+    import re
     sid_match = re.search(r"(\d{4})", str(title))
     if sid_match and FINMIND_TOKEN:
         chip = analyze_chips_detail(sid_match.group(1), FINMIND_TOKEN)
