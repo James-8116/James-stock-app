@@ -806,12 +806,15 @@ def scan_stock(df, info, is_bear, min_vol, min_price, only_pat):
     if only_pat and not ptags:
         return none
     pstr = " ".join(ptags) if ptags else "—"
+    is_etf = info["id"].startswith("00")
+    ft = lambda v: fmt_tick(v, is_etf)
+
     box_r = (float(hi.iloc[-6:-1].max()) - float(lo.iloc[-6:-1].min())) / max(float(lo.iloc[-6:-1].min()), 1e-6)
     near = lambda lv, tol: abs(cc - lv) / lv <= tol or abs(clow - lv) / lv <= tol
-    lock = f"{LOCK_TXT}{cc * LOCK_M:.1f}"
+    lock = f"{LOCK_TXT}{ft(cc * LOCK_M)}"
 
     def row(suffix, level, buy, sell, stop, sk):
-        return {"代號": info["id"], "名稱": f"{info['name']} {suffix}", "型態": pstr, "位階": level, "現價": f"{cc:.1f} ({pct:+.1f}%)",
+        return {"代號": info["id"], "名稱": f"{info['name']} {suffix}", "型態": pstr, "位階": level, "現價": f"{ft(cc)} ({pct:+.1f}%)",
                 "買點": buy, "賣點": sell, "防守": stop, "sk": sk, "_df": df, "_lbl": f"{info['id']} {info['name']} {suffix}"}
 
     a = b = c_ = None
@@ -823,9 +826,10 @@ def scan_stock(df, info, is_bear, min_vol, min_price, only_pat):
     cond_a_wave = any(k in pstr for k in ("🌊第3浪主升", "一陽穿三線")) and cc > m20 and vr >= 1.15
     if ((cond_a1 or cond_a2) and cc > co and (ch - cc) <= (cc - co) * R["a_shadow_live"] and 1.5 <= pct <= 9.5 and 48 <= rsi <= 80) or (cond_a_wave and cc > co):
         dyn_stop = min(cc * 0.975, max(cc * STOP_M, st_val))
-        sig_a = "🌊第3浪主升" if "🌊第3浪主升" in pstr else ("一陽穿三線" if "一陽穿三線" in pstr else ("ST翻綠爆量" if (cond_a2 and not cond_a1) else "🚀突破"))
-        a = row(sig_a, f"量比 {vr:.1f}x / ST {st_val:.1f}", f"{cc * 0.995:.1f}~{cc * 1.01:.1f}",
-                f"{lock}｜守ST({st_val:.1f})/5日({m5:.1f})", f"收盤破 {dyn_stop:.1f} ({(dyn_stop - cc) / cc * 100:.1f}%)", pbonus + vr * 10 + (20 if cond_a2 else 0))
+        sig_a = "🌊第3浪主升" if "🌊第3浪主升" in pstr else ("一陽穿三線" if "一陽穿三線" in pstr else ("ST翻綠爆量" if cond_a2 and not cond_a1 else "主升突破"))
+        a = row(f"({sig_a})", f"量{vr:.1f}x/RSI{rsi:.0f}", f"{ft(cc * 0.995)}~{ft(cc * 1.01)}",
+                f"{lock}｜守ST({ft(st_val)})/5日({ft(m5)})", f"收盤破 {ft(dyn_stop)} ({(dyn_stop - cc) / cc * 100:.1f}%)",
+                pbonus + vr * 10 + (20 if cond_a2 else 0))
 
     # 引擎 B：黃金分割＋季線共振（含波浪第4浪低接獨立入選，適度放寬）
     h60, l60 = float(hi.iloc[-60:].max()), float(lo.iloc[-60:].min())
@@ -838,9 +842,10 @@ def scan_stock(df, info, is_bear, min_vol, min_price, only_pat):
         if (hf and rsi <= 52 and rsi >= prsi * 0.98 and k_turn) or cond_b_wave:
             base_p = hf if hf else cc
             conf = hf is not None and abs(hf - m60) / m60 <= 0.03
-            sig_b = "🌊第4浪低接" if cond_b_wave else ("🔥共振" if conf else "📐低接")
-            b = row(sig_b, f"{'波浪4浪回測' if cond_b_wave else ('季線共振' if conf else 'Fib支撐')} / RSI {rsi:.0f}", f"{base_p * 0.99:.1f}~{base_p * 1.005:.1f}",
-                    f"觸月線({m20:.1f})落袋｜{lock}", f"收盤破 {max(f7, cc * STOP_M):.1f} ({STOP_TXT})", pbonus + (100 if conf else 0) + (55 - rsi))
+            sig_b = "🌊第4浪低接" if cond_b_wave else ("🔥季線共振" if conf else "📐低接")
+            b = row(sig_b, f"Fib{'618' if hf == f6 else '500'}/RSI{rsi:.0f}" if hf else f"第4浪/RSI{rsi:.0f}",
+                    f"{ft(base_p * 0.99)}~{ft(base_p * 1.005)}", f"觸月線({ft(m20)})落袋｜{lock}",
+                    f"收盤破 {ft(max(f7, cc * STOP_M))} ({STOP_TXT})", pbonus + (100 if conf else 0) + (55 - rsi))
 
     # 引擎 C：高勝率左側超跌低接（含波浪C浪止跌、島狀反轉獨立入選，放寬空頭限制）
     if sw > 0:
@@ -852,9 +857,11 @@ def scan_stock(df, info, is_bear, min_vol, min_price, only_pat):
         rsi_lim = (R["c_rsi_bear"] + 6) if is_bear else (R["c_rsi"] + 5)
         if ((n120 or n240 or nf7) and (rsi <= rsi_lim or b20 <= -(R["c_bias"] * 0.85)) and right_turn) or cond_c_wave:
             stag = "🌊C浪止跌" if "🌊C浪止跌" in pstr else ("島狀反轉" if "島狀反轉" in pstr else ("🧲年線" if n240 else ("🧲半年線" if n120 else "🧲Fib786")))
-            c_ = row(stag, f"RSI {rsi:.0f} / 月乖離 {b20 * 100:.1f}%", f"{cc * 0.985:.1f}~{cc:.1f}",
-                     f"觸月線({m20:.1f})落袋｜{lock}", f"收盤破 {cc * STOP_M:.1f} ({STOP_TXT})", pbonus * 2 + (45 - rsi))
+            c_ = row(stag, f"乖離{b20 * 100:.1f}%/RSI{rsi:.0f}", f"{ft(cc * 0.985)}~{ft(cc)}",
+                     f"觸月線({ft(m20)})落袋｜{lock}", f"收盤破 {ft(cc * STOP_M)} ({STOP_TXT})",
+                     pbonus * 2 + (45 - rsi))
     return a, b, c_
+
 # ================= 2 年歷史回測 =================
 def bt_exit(eng, i, n, ep, S, P):
     """進場後最多持有 max_hold 日；回傳 (出場價, 出場原因, 持有天數)"""
