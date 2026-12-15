@@ -1,8 +1,8 @@
-import os, re, json, time, requests
+import os, re, json, time, threading, requests
 import yfinance as yf
 import pandas as pd
 import numpy as np
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, time as dtime
 from flask import Flask, request
 
 app = Flask(__name__)
@@ -16,6 +16,7 @@ TPEX_STOCK_URL = "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_quotes"
 MIS_BASE = "https://mis.twse.com.tw/stock/"
 LINE_REPLY_URL = "https://api.line.me/v2/bot/message/reply"
 LINE_PUSH_URL = "https://api.line.me/v2/bot/message/push"
+LINE_LOADING_URL = "https://api.line.me/v2/bot/chat/loading/start"
 
 # ================= 共用規則（rules.json）=================
 RULE_DEFAULTS = {
@@ -23,7 +24,7 @@ RULE_DEFAULTS = {
     "disaster_stop": 0.105, "max_hold": 18, "fee": 0.00585, "a_shadow_live": 0.45,
     "a_shadow_bt": 0.45, "c_rsi": 30, "c_bias": 0.10, "max_watchlist": 15,
     "wave_short_days": 140, "wave_short_scale": 0.65,
-    "wave_long_days": 480, "wave_long_scale": 1.15
+    "wave_long_days": 480, "wave_long_scale": 1.15, "alert_min_elapsed": 30
 }
 
 def load_rules(section):
@@ -217,6 +218,31 @@ def calculate_rsi(series, period=14):
     return 100 - (100 / (1 + g / l))
 
 
+def _zigzag(w_df, zz):
+    """ATR 動態轉折（轉折幅度 zz）：回傳 (pivots, trend, last_p, last_i)；pivots 元素為 (H/L, 位置, 價格)。改用 list 取值，結果與逐筆 iloc 完全相同"""
+    hi_a, lo_a = w_df["High"].to_numpy(dtype=float).tolist(), w_df["Low"].to_numpy(dtype=float).tolist()
+    pivots = []
+    trend_w, last_p, last_i = 0, float(w_df["Close"].iloc[0]), 0
+    for idx_w in range(1, len(hi_a)):
+        hi_w, lo_w = hi_a[idx_w], lo_a[idx_w]
+        if trend_w == 0:
+            if hi_w >= last_p * (1 + zz):
+                pivots.append(("L", last_i, last_p)); trend_w, last_p, last_i = 1, hi_w, idx_w
+            elif lo_w <= last_p * (1 - zz):
+                pivots.append(("H", last_i, last_p)); trend_w, last_p, last_i = -1, lo_w, idx_w
+        elif trend_w == 1:
+            if hi_w > last_p:
+                last_p, last_i = hi_w, idx_w
+            elif lo_w <= last_p * (1 - zz):
+                pivots.append(("H", last_i, last_p)); trend_w, last_p, last_i = -1, lo_w, idx_w
+        else:
+            if lo_w < last_p:
+                last_p, last_i = lo_w, idx_w
+            elif hi_w >= last_p * (1 + zz):
+                pivots.append(("L", last_i, last_p)); trend_w, last_p, last_i = 1, hi_w, idx_w
+    return pivots, trend_w, last_p, last_i
+
+
 def detect_chart_patterns(df):
     """買點型態（破底翻、多頭吞噬、W底突破、看漲旗型）與做頭避雷（M頭破頸線）"""
     buy, sell = [], []
@@ -284,29 +310,11 @@ def detect_chart_patterns(df):
             (R["wave_long_days"], R["wave_long_scale"], "大浪"),
         )
         for lookback, scale, lvl_tag in scales:
-            if len(df) < max(lookback // 2, 40):
+            if len(df) < lookback:
                 continue
-            zz = max(base_zz * scale, 0.03)
+            zz = min(max(base_zz * scale, 0.035), 0.16)
             w_df = df.iloc[-int(lookback):-1]
-            pivots = []
-            trend_w, last_p, last_i = 0, float(w_df["Close"].iloc[0]), 0
-            for idx_w in range(1, len(w_df)):
-                hi_w, lo_w = float(w_df["High"].iloc[idx_w]), float(w_df["Low"].iloc[idx_w])
-                if trend_w == 0:
-                    if hi_w >= last_p * (1 + zz):
-                        pivots.append(("L", last_i, last_p)); trend_w, last_p, last_i = 1, hi_w, idx_w
-                    elif lo_w <= last_p * (1 - zz):
-                        pivots.append(("H", last_i, last_p)); trend_w, last_p, last_i = -1, lo_w, idx_w
-                elif trend_w == 1:
-                    if hi_w > last_p:
-                        last_p, last_i = hi_w, idx_w
-                    elif lo_w <= last_p * (1 - zz):
-                        pivots.append(("H", last_i, last_p)); trend_w, last_p, last_i = -1, lo_w, idx_w
-                else:
-                    if lo_w < last_p:
-                        last_p, last_i = lo_w, idx_w
-                    elif hi_w >= last_p * (1 + zz):
-                        pivots.append(("L", last_i, last_p)); trend_w, last_p, last_i = 1, hi_w, idx_w
+            pivots, trend_w, last_p, last_i = _zigzag(w_df, zz)
 
             if len(pivots) >= 4:
                 p0, p1, p2, p3 = pivots[-4], pivots[-3], pivots[-2], pivots[-1]
@@ -330,6 +338,22 @@ def detect_chart_patterns(df):
                     if w1_len > 0 and w3_len >= w1_len * 1.1 and p4[2] >= p1[2] * 0.985 \
                             and abs(l - p1[2]) / p1[2] <= 0.04 and c > o and c > cp:
                         buy.append(f"🌊第4浪低接({lvl_tag})")
+
+    # 高檔反轉與破月線轉弱（與 app / scanner 的 detect_sell 同一套判斷）
+    if len(df) >= 60:
+        op2, cp2 = float(df["Open"].iloc[-3]), float(df["Close"].iloc[-3])
+        ma20, ma20p = float(df["Close"].rolling(20).mean().iloc[-1]), float(df["Close"].rolling(20).mean().iloc[-2])
+        ma60_t = float(df["Close"].rolling(60).mean().iloc[-1])
+        h20 = float(df["High"].iloc[-20:].max())
+        near_h = h >= h20 * 0.995 and float(calculate_rsi(df["Close"], 14).iloc[-1]) >= 58.0
+        if near_h and (cp2 - op2 > cp2 * 0.012) and abs(cp - op) <= (cp2 - op2) * 0.5 and c < o and c <= (op2 + cp2) / 2.0:
+            sell.append("高檔夜星")
+        elif near_h and cp > op and c < o and o >= cp * 0.997 and c <= op:
+            sell.append("空頭吞噬")
+        elif near_h and ((h - max(c, o)) >= max(abs(c - o), c * 0.003) * 1.2 or (h >= h20 and c < o)):
+            sell.append("高檔避雷針")
+        if cp >= ma20p and cp >= ma60_t * 0.98 and c < ma20 and c < o and (c - cp) / cp * 100 <= -2.0:
+            sell.append("破月線轉弱")
 
     # 低檔反彈觸及 Fib 0.500 或 0.618 壓力區收黑（短線停利提示）
     ma60 = float(df["Close"].rolling(60).mean().iloc[-1])
@@ -464,11 +488,20 @@ def _load_df(stock_id):
     return df.dropna(subset=["Close", "Volume"])
 
 
+def volume_factor(day, now):
+    """盤中成交量推估倍數（與 scanner_bot 同一公式）：只有「報價日＝今天、平日 09:00~13:30」才把已開盤量換算成全日量（至少以 alert_min_elapsed 分鐘計）；盤後、假日、報價是舊資料時一律 1.0"""
+    if day != now.strftime("%Y-%m-%d") or now.weekday() >= 5 or not (dtime(9, 0) <= now.time() <= dtime(13, 30)):
+        return 1.0
+    elapsed = (now.hour - 9) * 60 + now.minute
+    return 1.0 if elapsed >= 270 else 270.0 / max(elapsed, R["alert_min_elapsed"])
+
+
 def _merge_live(df, rt):
     """把即時報價併入日K：報價日已有一根就更新，沒有就新增（日期以報價為準，假日不會多一根）"""
     p, y = rt["price"], rt["yesterday"]
     o, h, l, v = rt["open"] or p, rt["high"] or p, rt["low"] or p, rt["volume"]
     today = rt.get("date") or now_tw().strftime("%Y-%m-%d")
+    v = int(round(v * volume_factor(today, now_tw()))) if v else v  # 盤中量推估為全日量
     loc = df.columns.get_loc
     if df.index[-1].strftime("%Y-%m-%d") == today:
         df.iloc[-1, loc("Close")] = p
@@ -849,6 +882,17 @@ def _bullets(title, items):
     return title + "\n" + "\n".join(f"• {x}" for x in items)
 
 
+_WL_LOCK = threading.Lock()
+
+
+def _locked(fn):
+    def wrapper(*a, **kw):
+        with _WL_LOCK:
+            return fn(*a, **kw)
+    return wrapper
+
+
+@_locked
 def cmd_add(wl, codes):
     added, existed, skipped = [], [], []
     for sid in codes:
@@ -871,6 +915,7 @@ def cmd_add(wl, codes):
     return "\n".join(parts)
 
 
+@_locked
 def cmd_del(wl, codes):
     removed = [sid for sid in codes if sid in wl]
     not_found = [sid for sid in codes if sid not in wl]
@@ -895,12 +940,14 @@ def handle_text(user_text, user_id):
     if full(r"(清單|列表|自選清單|我的自選|list|help|\?|？|說明|指令)"):
         return say(format_watchlist_summary(wl))
     if full(r"(重設自選|重置自選|恢復預設|reset)"):
-        wl[:] = list(BASE_WATCHLIST)
-        save_watchlists()
+        with _WL_LOCK:
+            wl[:] = list(BASE_WATCHLIST)
+            save_watchlists()
         return say("✅ 已將自選股恢復為預設清單：\n" + format_watchlist_summary(wl))
     if full(r"(清空自選|清除自選|clear)"):
-        wl.clear()
-        save_watchlists()
+        with _WL_LOCK:
+            wl.clear()
+            save_watchlists()
         return say("🗑️ 已清空你的自選股清單。\n隨時可輸入「新增 2330」重新加入。")
     if (m := re.match(r"^(?:新增|加入|add|\+)\s*(.+)$", user_text, re.IGNORECASE)):
         codes = _codes(m.group(1))
@@ -929,17 +976,62 @@ def handle_text(user_text, user_id):
     return None
 
 
+@app.route("/", methods=["GET", "HEAD"])
+def health():
+    """健康檢查：給 UptimeRobot 之類的外部監控定時呼叫，避免 Render 免費方案閒置休眠"""
+    return "OK"
+
+
+def _show_loading(user_id):
+    """LINE 一對一聊天室顯示「輸入中」動畫（不占用 replyToken；失敗就略過）"""
+    try:
+        requests.post(LINE_LOADING_URL, headers={"Content-Type": "application/json", "Authorization": f"Bearer {LINE_TOKEN}"},
+                      json={"chatId": user_id, "loadingSeconds": 30}, timeout=5)
+    except Exception as e:
+        print("載入動畫略過：", e)
+
+
+def _process_event(ev):
+    """背景處理單則文字訊息：算完再用 replyToken 回覆（失敗自動改 push）。這樣 webhook 可立刻回應 LINE，不受分析時間影響"""
+    user_id = ev.get("source", {}).get("userId")
+    try:
+        if user_id and ev.get("source", {}).get("type") == "user":
+            _show_loading(user_id)
+        msg = handle_text(ev["message"]["text"].strip(), user_id)
+    except Exception as e:
+        print("處理訊息錯誤：", e)
+        msg = say(f"⚠️ 處理時發生錯誤：{e}")
+    if msg:
+        try:
+            send_line_reply(ev.get("replyToken"), user_id, [msg])
+        except Exception as e:
+            print("送出回覆失敗：", e)
+
+
+_SEEN_EVENTS = {}  # webhookEventId -> 時間；LINE 失敗重送（redelivery）時避免同一則訊息處理兩次
+
+
+def _already_seen(ev):
+    eid = ev.get("webhookEventId")
+    if not eid:
+        return False
+    now_ts = time.time()
+    for k in [k for k, t in _SEEN_EVENTS.items() if now_ts - t > 3600]:
+        del _SEEN_EVENTS[k]
+    if eid in _SEEN_EVENTS:
+        return True
+    _SEEN_EVENTS[eid] = now_ts
+    return False
+
+
 @app.route("/callback", methods=["POST"])
 def callback():
     body = request.get_json(silent=True)
     if not body or "events" not in body:
         return "OK"
     for ev in body["events"]:
-        if ev.get("type") == "message" and ev.get("message", {}).get("type") == "text":
-            user_id = ev.get("source", {}).get("userId")
-            msg = handle_text(ev["message"]["text"].strip(), user_id)
-            if msg:
-                send_line_reply(ev.get("replyToken"), user_id, [msg])
+        if ev.get("type") == "message" and ev.get("message", {}).get("type") == "text" and not _already_seen(ev):
+            threading.Thread(target=_process_event, args=(ev,), daemon=True).start()
     return "OK"
 
 
