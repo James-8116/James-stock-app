@@ -1036,7 +1036,7 @@ if twii:
         tw_wave_sub = est_target
     c1, c2 = st.columns(2)
     c1.metric("🇹🇼 加權指數", f"{twii['close']:,.0f}", f"{twii['diff']:+,.0f} ({twii['pct']:+.2f}%)")
-    c2.metric("🌊 大盤波浪位階", tw_wave_status, tw_wave_sub)
+    c2.metric("🌊 大盤波浪位階", tw_wave_status, tw_wave_sub, delta_color="inverse")
     if is_bear:
         st.error(f"🚨 **空頭防守**：低於季線（{twii['ma60']:,.0f}），持股 ≤ 30%，引擎 C 置頂、RSI ≤ {R['c_rsi_bear']}。")
     else:
