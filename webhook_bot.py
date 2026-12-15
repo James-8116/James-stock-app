@@ -779,7 +779,7 @@ def build_stock_reply_card(s, in_watchlist=False):
         inst20, mdiff5 = bh
         big_color = "#D32F2F" if inst20 > 0 else ("#2E7D32" if inst20 < 0 else "#475569")
         big_tag = "✅波段吃貨" if (inst20 > 0 and mdiff5 <= 0) else ("⚠️主力撤出(有跑)" if inst20 < 0 else "籌碼換手")
-        big_text = f"👥 20日法人：{inst20:+,}張 / 融資5日：{mdiff5:+,}張｜{big_tag}"
+        big_text = f"👥 20日法人：{inst20:+,}張｜{big_tag}\n💳 融資近5日：{mdiff5:+,}張"
     else:
         big_color, big_text = "#475569", "👥 籌碼動向：ETF無融資分級" if is_etf else "👥 籌碼動向：盤後更新中"
     
@@ -806,7 +806,7 @@ def build_stock_reply_card(s, in_watchlist=False):
         ], backgroundColor=header_bg, paddingAll="16px"),
         "body": BOX([
             T(f"🏦 {inst_text}", color=inst_color, weight="bold"),
-            T(big_text, color=big_color, weight="bold", margin="xs"),          
+            T(big_text, color=big_color, weight="bold", margin="xs", wrap=True),
             T(f"📊 {s['bt_label']}", color="#1E3A8A", weight="bold", margin="xs", wrap=True),
             {"type": "separator", "margin": "md"},
             BOX([
