@@ -721,14 +721,20 @@ def build_stock_reply_card(s, in_watchlist=False):
                      style="secondary" if in_watchlist else "primary", color="#64748B" if in_watchlist else "#0F766E")
     fib = lambda lbl, k, col: T(f"{lbl}\n{s[k]:.1f}", "xs", color=col, weight="bold", align="center", wrap=True)
     cond = lambda i, txt, m="xs": T(f"{ck(s[f'c{i}'])} {txt}", margin=m, color="#334155", wrap=True)
+    _bm = re.search(r"([0-9]+\.[0-9]+)\s*元", s.get("buy_advice", ""))
+    _sm = re.search(r"([0-9]+\.[0-9]+)\s*元", s.get("sell_advice", ""))
+    low_str = f"{_bm.group(1)}元" if _bm else "-"
+    high_str = f"{_sm.group(1)}元" if _sm else "-"
 
     bubble = {
         "type": "bubble", "size": "mega",
         "header": BOX([
             T(status_title, color=title_color, weight="bold"),
             T(f"{sid} {s['name']}", "xxl", color="#FFFFFF", weight="bold", margin="xs"),
-            T(f"{price_tag}：{s['close']:.2f} ({'+' if s['pct'] >= 0 else ''}{s['pct']:.2f}%) ｜ RSI：{s['rsi']:.1f} ｜ 月乖離：{s['ma20_bias']:+.1f}%",
-              "xs", color="#F1F5F9", margin="xs", wrap=True),
+            T(f"{price_tag}：{s['close']:.2f} ({'+' if s['pct'] >= 0 else ''}{s['pct']:.2f}%)",
+              "sm", color="#FFD166", weight="bold", margin="xs"),
+            T(f"🟢 低接：{low_str}  ｜  🔴 賣出：{high_str}",
+              "sm", color="#FFFFFF", weight="bold", margin="xs", wrap=True),
         ], backgroundColor=header_bg, paddingAll="16px"),
         "body": BOX([
             T(f"🏦 {inst_text}", color=inst_color, weight="bold"),
