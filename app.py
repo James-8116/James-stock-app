@@ -611,7 +611,7 @@ def render_chart(df, title):
         height=560,
         margin=dict(l=40, r=90, t=95, b=35),
         legend=dict(orientation="h", y=1.02, x=0, yanchor="bottom", font=dict(size=11)),
-        xaxis=dict(type="category", tickmode="auto", tickangle=0, maxallowedticks=40, showgrid=True, gridcolor="rgba(128,128,128,0.12)"),
+        xaxis=dict(type="category", tickmode="auto", tickangle=0, showgrid=True, gridcolor="rgba(128,128,128,0.12)"),
         yaxis=dict(fixedrange=True, showgrid=True, gridcolor="rgba(128,128,128,0.15)"),
     )
     st.plotly_chart(
