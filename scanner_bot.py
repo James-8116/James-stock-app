@@ -856,21 +856,34 @@ def load_alert_state(today):
     return {"date": today, "sent": []}
 
 def build_alert_payload(items, twii, now):
-    """items: [(代號, 名稱, 現價文字, 類型, 標籤, 說明)]"""
+    """items: [(代號, 名稱, 現價文字, 類型, 標籤, 說明)] -> 同檔同方向自動合併成一張卡片"""
+    grouped = {}
+    for code, name, px, kind, tag, detail in items:
+        gk = (code, kind)
+        if gk not in grouped:
+            grouped[gk] = {"code": code, "name": name, "px": px, "kind": kind, "tags": [], "detail": ""}
+        if tag not in grouped[gk]["tags"]:
+            grouped[gk]["tags"].append(tag)
+        # 若有引擎A/B/C的專屬買賣點，優先採用；否則保留第一筆操作價位
+        if detail and (not grouped[gk]["detail"] or any(e in tag for e in ("引擎A", "引擎B", "引擎C"))):
+            grouped[gk]["detail"] = detail
+
     rows = []
-    for code, name, px, kind, tag, detail in items[:20]:
-        buy = kind == "buy"
+    merged_list = list(grouped.values())
+    for g in merged_list[:20]:
+        buy = g["kind"] == "buy"
+        tag_str = " / ".join(g["tags"])
         rows.append(BOX([
-            BOX([T(f"{'🟢買' if buy else '🔴賣'} {code} {name}", weight="bold", color="#0F172A", flex=5, wrap=True),
-                 T(px, "xs", weight="bold", color="#DC2626" if "+" in px else "#16A34A", align="end", flex=4, adjustMode="shrink-to-fit")],
+            BOX([T(f"{'🟢買' if buy else '🔴賣'} {g['code']} {g['name']}", weight="bold", color="#0F172A", flex=5, wrap=True),
+                 T(g["px"], "xs", weight="bold", color="#DC2626" if "+" in g["px"] else "#16A34A", align="end", flex=4, adjustMode="shrink-to-fit")],
                 "horizontal", alignItems="center"),
-            T(tag, color="#B91C1C" if buy else "#15803D", weight="bold", margin="xs", wrap=True),
-            *([T(detail, "xs", color="#475569", margin="xs", wrap=True)] if detail else []),
+            T(tag_str, color="#B91C1C" if buy else "#15803D", weight="bold", margin="xs", wrap=True),
+            *([T(g["detail"], "xs", color="#475569", margin="xs", wrap=True)] if g["detail"] else []),
         ], margin="md", paddingAll="8px", backgroundColor="#F8FAFC", cornerRadius="6px"))
-    if len(items) > 20:
-        rows.append(T(f"…另有 {len(items) - 20} 則，請開啟看板查看", "xs", color="#64748B", margin="md"))
+    if len(merged_list) > 20:
+        rows.append(T(f"…另有 {len(merged_list) - 20} 檔，請開啟看板查看", "xs", color="#64748B", margin="md"))
     t_txt = f"加權 {twii['close']:,.0f} ({twii['pct']:+.2f}%) ｜ 季線 {twii['ma60']:,.0f}" if twii else ""
-    codes = ",".join(dict.fromkeys(i[0] for i in items))
+    codes = ",".join(dict.fromkeys(g["code"] for g in merged_list))
     bubble = {
         "type": "bubble", "size": "mega",
         "header": BOX([T("🔔 盤中買賣訊號", "md", weight="bold", color="#FFFFFF"),
@@ -879,6 +892,8 @@ def build_alert_payload(items, twii, now):
         "body": BOX(rows),
         "footer": BOX([{"type": "button", "style": "primary", "color": "#2563EB", "height": "sm",
                         "action": {"type": "uri", "label": "📈 開啟看板", "uri": f"{APP_URL}/?watch={codes}"}}]),
+    }
+    return {"to": LINE_USER_ID, "messages": [{"type": "flex", "altText": f"🔔 盤中買賣訊號 {len(merged_list)} 檔（{now:%H:%M}）", "contents": bubble}]}
     }
     return {"to": LINE_USER_ID, "messages": [{"type": "flex", "altText": f"🔔 盤中買賣訊號 {len(items)} 則（{now:%H:%M}）", "contents": bubble}]}
 
