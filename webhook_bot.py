@@ -657,7 +657,26 @@ def analyze_single_stock_v6(stock_id, include_backtest=True, include_inst=True, 
     ft = lambda v: fmt_tick(v, is_etf)
 
     pat_suffix = f"（型態：{'、'.join(buy_tags)}）" if buy_tags else ""
-    take_profit = f"觸月線 {ft(ma20)} 元落袋；或漲逾 {ft(be_trigger)} (+{BE_PCT}%) 守 5日線 ({ft(trail_5ma)})"
+
+    # 計算現價上方最近的結構壓力（月線 / 季線 / 半年線 / 年線 / 20日高 / 60日高）作為賣出價參考
+    cands_res = [
+        (v, nm) for v, nm in ((ma20, "月線"), (ma60, "季線"), (ma120, "半年線"), (ma240, "年線"), (prev_20d_high, "20日高"), (h60, "60日高"))
+        if v is not None and not pd.isna(v) and v > curr_c * 1.005
+    ]
+    if cands_res:
+        res_v, res_nm = min(cands_res, key=lambda x: x[0])
+        next_res_txt = f"{res_nm} {ft(res_v)} 元"
+    else:
+        next_res_txt = f"前高 {ft(max(prev_20d_high, curr_c * 1.065))} 元"
+
+    has_trend_buy = any(any(kw in b for kw in ("突破", "主升", "翻綠", "穿三線", "旗型", "三角", "島狀", "吞噬", "止跌", "破底翻")) for b in buy_tags)
+    if curr_c >= ma20 and has_trend_buy:
+        take_profit = f"過壓看 {next_res_txt}；或漲逾 {ft(be_trigger)} (+{BE_PCT}%) 守 5日線 ({ft(trail_5ma)})"
+    elif has_trend_buy:
+        take_profit = f"短壓 {next_res_txt} 分批落袋；或漲逾 {ft(be_trigger)} (+{BE_PCT}%) 守 5日線 ({ft(trail_5ma)})"
+    else:
+        take_profit = f"觸月線 {ft(ma20)} 元落袋；或漲逾 {ft(be_trigger)} (+{BE_PCT}%) 守 5日線 ({ft(trail_5ma)})"
+
     close_stop_txt = f"收盤價跌破 {ft(close_stop)} 元 (-{STOP_PCT}%) 停損"
 
     if sell_tags:
@@ -682,7 +701,7 @@ def analyze_single_stock_v6(stock_id, include_backtest=True, include_inst=True, 
         mode, short_tag = "BREAKOUT", "🚀順勢突破"
         action_summary = f"🚀 符合順勢突破買點！{pat_suffix}多頭點火可順勢進場。"
         buy_advice = f"{ft(curr_c * 0.995)} ~ {ft(curr_c * 1.01)} 元（突破確認區）"
-        sell_advice = f"漲逾 {ft(be_trigger)} (+{BE_PCT}%) 啟動保本，沿 5日線 ({ft(trail_5ma)}) 抱波段"
+        sell_advice = f"過壓看 {next_res_txt}；漲逾 {ft(be_trigger)} (+{BE_PCT}%) 啟動保本，沿 5日線 ({ft(trail_5ma)}) 抱波段"
         stop_advice = f"{close_stop_txt}（防盤中洗盤）"
     elif is_left_buy_ready:
         mode, short_tag = "LEFT_BUY", "🧲超跌低接"
