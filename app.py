@@ -469,134 +469,145 @@ def render_chart(df, title):
         increasing_fillcolor="#EF4444", decreasing_fillcolor="#22C55E",
     )])
 
-    for p, nm, col, dash in [(20, "月線", "#F59E0B", "solid"), (60, "季線", "#3B82F6", "solid"), (120, "半年線", "#8B5CF6", "dot"), (240, "年線", "#475569", "dashdot")]:
+    # 1. 經典多色均線（預設直接顯示，5日金 / 月線洋紅 / 季線寶藍 / 半年線翠綠 / 年線紫）
+    for p, nm, col, wid, dash in [
+        (5, "5日線", "#F59E0B", 1.3, "solid"),
+        (20, "月線", "#EC4899", 1.7, "solid"),
+        (60, "季線", "#3B82F6", 1.7, "solid"),
+        (120, "半年線", "#059669", 1.4, "dot"),
+        (240, "年線", "#8B5CF6", 1.3, "dashdot"),
+    ]:
         if len(df) >= p:
-            fig.add_trace(go.Scatter(x=ds, y=df["Close"].rolling(p).mean().iloc[-lb:], mode="lines", name=nm, visible="legendonly", line=dict(color=col, width=1.4, dash=dash)))
+            fig.add_trace(go.Scatter(
+                x=ds, y=df["Close"].rolling(p).mean().iloc[-lb:],
+                mode="lines", name=nm, line=dict(color=col, width=wid, dash=dash)
+            ))
 
+    # 2. SuperTrend 多空軌道＋半透明雲帶
     st_line_full, st_dir_full = calc_supertrend(df, period=10, multiplier=3.0)
     st_line_sub, st_dir_sub = st_line_full.iloc[-lb:].values, st_dir_full.iloc[-lb:].values
-    fig.add_trace(go.Scatter(x=ds, y=np.where(st_dir_sub == 1, st_line_sub, np.nan), mode="lines", name="ST支撐", line=dict(color="#0D9488", width=2.0), connectgaps=False))
-    fig.add_trace(go.Scatter(x=ds, y=np.where(st_dir_sub == -1, st_line_sub, np.nan), mode="lines", name="ST壓力", line=dict(color="#BE185D", width=1.8, dash="dash"), connectgaps=False))
+    close_sub = df["Close"].iloc[-lb:].values
 
-    # 買賣訊號標記（精簡字體與偏移，避免互相遮擋）
-    bx, by, bt, sx, sy, stxt = [], [], [], [], [], []
-    off, gap_min = len(df) - lb, max(3, lb // 12)
-    holding, entry_p, entry_idx, peak_p = False, 0.0, 0, 0.0
-    rsi_all = calc_rsi(df["Close"], 14)
-    for idx in range(lb):
+    fig.add_trace(go.Scatter(
+        x=ds, y=np.where(st_dir_sub == 1, st_line_sub, np.nan),
+        mode="lines", name="ST支撐", line=dict(color="#0D9488", width=2), connectgaps=False
+    ))
+    fig.add_trace(go.Scatter(
+        x=ds, y=np.where(st_dir_sub == 1, close_sub, np.nan),
+        mode="lines", line=dict(width=0), fill="tonexty",
+        fillcolor="rgba(13, 148, 136, 0.08)", showlegend=False, hoverinfo="skip", connectgaps=False
+    ))
+
+    fig.add_trace(go.Scatter(
+        x=ds, y=np.where(st_dir_sub == -1, st_line_sub, np.nan),
+        mode="lines", name="ST壓力", line=dict(color="#E11D48", width=1.8, dash="dash"), connectgaps=False
+    ))
+    fig.add_trace(go.Scatter(
+        x=ds, y=np.where(st_dir_sub == -1, close_sub, np.nan),
+        mode="lines", line=dict(width=0), fill="tonexty",
+        fillcolor="rgba(225, 29, 72, 0.06)", showlegend=False, hoverinfo="skip", connectgaps=False
+    ))
+
+    # 3. 買賣訊號標記（僅顯示近 30 日＋同日合併＋自動階梯防重疊）
+    bx, by, sx, sy = [], [], [], []
+    off = len(df) - lb
+    used_b_slots, used_s_slots = [], []
+    recent_idx_start = max(0, lb - 30)
+
+    for idx in range(recent_idx_start, lb):
         if off + idx < 60:
             continue
         sl = df.iloc[:off + idx + 1]
-        cur_c, cur_h, cur_l = float(sub["Close"].iloc[idx]), float(sub["High"].iloc[idx]), float(sub["Low"].iloc[idx])
-        b, _ = detect_patterns(sl, True, rsi_all.iloc[off + idx])
-        if int(st_dir_full.iloc[off + idx]) == 1 and int(st_dir_full.iloc[off + idx - 1]) == -1:
-            b = ["ST翻綠"] + b
-        s = detect_sell(sl, rsi_all.iloc[off + idx])
+        b_tags, _ = detect_patterns(sl, False)
+        s_tags = detect_sell(sl)
 
-        if not holding and b and (not bx or idx - ds.index(bx[-1]) >= gap_min):
-            bx.append(ds[idx]); by.append(cur_l * 0.982); bt.append(" ".join(b))
-            holding, entry_p, entry_idx, peak_p = True, cur_c, idx, cur_c
-        elif holding:
-            peak_p = max(peak_p, cur_h)
-            sell_reasons = list(s)
-            if cur_c <= entry_p * (1 - R["close_stop"]):
-                sell_reasons.append(f"停損(-{R['close_stop']*100:.1f}%)")
-            elif peak_p >= entry_p * (1 + R["be_trigger"]) and cur_c <= entry_p * (1 + R["be_lock"]):
-                sell_reasons.append("保本出")
-            elif cur_c >= entry_p * (1 + R["take_profit"]):
-                sell_reasons.append(f"停利(+{R['take_profit']*100:.0f}%)")
-            elif idx - entry_idx >= R["max_hold"]:
-                sell_reasons.append(f"到期({R['max_hold']}日)")
+        if b_tags:
+            low_p = float(sl["Low"].iloc[-1])
+            bx.append(ds[idx])
+            by.append(low_p * 0.992)
+            lvl = 0
+            while any(abs(idx - px) <= 3 and pl == lvl for px, pl in used_b_slots):
+                lvl += 1
+            used_b_slots.append((idx, lvl))
+            clean_b = "｜".join(t.replace("🧲", "").replace("🌊", "").replace("🚀", "") for t in b_tags[:2])
+            fig.add_annotation(
+                x=ds[idx], y=low_p * 0.990,
+                text=f"<b>▲ {clean_b}</b>",
+                showarrow=True, arrowhead=0, arrowwidth=1, arrowcolor="rgba(220, 38, 38, 0.45)",
+                ax=0, ay=18 + lvl * 22,
+                font=dict(size=10, color="#DC2626"),
+                bgcolor="rgba(254, 242, 242, 0.94)",
+                bordercolor="rgba(220, 38, 38, 0.4)", borderwidth=1, borderpad=2
+            )
 
-            if sell_reasons and (not sx or idx - ds.index(sx[-1]) >= gap_min):
-                sx.append(ds[idx]); sy.append(cur_h * 1.018); stxt.append(" ".join(sell_reasons))
-                holding = False
+        if s_tags:
+            high_p = float(sl["High"].iloc[-1])
+            sx.append(ds[idx])
+            sy.append(high_p * 1.008)
+            lvl = 0
+            while any(abs(idx - px) <= 3 and pl == lvl for px, pl in used_s_slots):
+                lvl += 1
+            used_s_slots.append((idx, lvl))
+            clean_s = "｜".join(t.replace("⚠️", "").replace("🔻", "") for t in s_tags[:2])
+            fig.add_annotation(
+                x=ds[idx], y=high_p * 1.010,
+                text=f"<b>▼ {clean_s}</b>",
+                showarrow=True, arrowhead=0, arrowwidth=1, arrowcolor="rgba(5, 150, 105, 0.45)",
+                ax=0, ay=-(18 + lvl * 22),
+                font=dict(size=10, color="#047857"),
+                bgcolor="rgba(236, 253, 245, 0.94)",
+                bordercolor="rgba(5, 150, 105, 0.4)", borderwidth=1, borderpad=2
+            )
 
     if bx:
-        fig.add_trace(go.Scatter(x=bx, y=by, mode="markers+text", name="買點", text=bt, textposition="bottom center", textfont=dict(color="#DC2626", size=10), marker=dict(symbol="triangle-up", size=10, color="#EF4444")))
+        fig.add_trace(go.Scatter(x=bx, y=by, mode="markers", name="買點", marker=dict(symbol="triangle-up", size=9, color="#DC2626")))
     if sx:
-        fig.add_trace(go.Scatter(x=sx, y=sy, mode="markers+text", name="賣點", text=stxt, textposition="top center", textfont=dict(color="#15803D", size=10), marker=dict(symbol="triangle-down", size=10, color="#16A34A")))
+        fig.add_trace(go.Scatter(x=sx, y=sy, mode="markers", name="賣點", marker=dict(symbol="triangle-down", size=9, color="#059669")))
 
-    # 🌊 自適應多時間尺度波浪理論（永遠保留中短與大浪圖例，以波浪轉折算買賣點）
-    w_scales = st.session_state.get("wave_cfg") or (
-        (R["wave_short_days"], R["wave_short_scale"], "中短"),
-        (R["wave_long_days"], R["wave_long_scale"], "大浪"),
+    # 4. 費波那契關鍵支撐線＋右側精緻標籤＋最新收盤價高亮
+    if len(df) >= 60:
+        h60 = float(df["High"].iloc[-60:].max())
+        l60 = float(df["Low"].iloc[-60:].min())
+        sw = h60 - l60
+        if sw > 0:
+            for ratio, lbl, col in (
+                (0.500, "買點0.5", "#6366F1"),
+                (0.618, "黃金0.618", "#E11D48"),
+                (0.786, "防守0.786", "#475569"),
+            ):
+                lv_p = h60 - sw * ratio
+                fig.add_hline(
+                    y=lv_p, line_dash="dash", line_width=1, line_color=col, opacity=0.55,
+                    annotation_text=f" {lbl} {ft_c(lv_p)} ",
+                    annotation_position="right",
+                    annotation_font=dict(size=10, color="#FFFFFF"),
+                    annotation_bgcolor=col
+                )
+
+    last_c = float(df["Close"].iloc[-1])
+    last_col = "#EF4444" if last_c >= float(df["Open"].iloc[-1]) else "#10B981"
+    fig.add_hline(
+        y=last_c, line_dash="dot", line_width=1.2, line_color=last_col, opacity=0.85,
+        annotation_text=f" 現價 {ft_c(last_c)} ",
+        annotation_position="right",
+        annotation_font=dict(size=11, color="#FFFFFF", family="Arial Black"),
+        annotation_bgcolor=last_col
     )
-    atr_v = float(calc_atr(df, 14).iloc[-1]) if len(df) >= 15 else float(df["Close"].iloc[-1]) * 0.025
-    atr_pct = (atr_v / max(float(df["Close"].iloc[-1]), 1e-6)) if not pd.isna(atr_v) else 0.025
-    base_zz = min(max(atr_pct * 3.2, 0.04), 0.14)
-    view_start = df.index[-lb]
-    fib_hi, fib_lo, fib_tag, wave_is_down = hw, lw, "", False
-    labeled = set()
-
-    for lookback, scale, lvl_tag in list(w_scales):
-        if len(df) < max(int(lookback) // 2, 40):
-            continue
-        zz = min(max(base_zz * scale, 0.035), 0.18)
-        w_df = df.iloc[-int(lookback):]
-        pivots, trend_w, last_p, last_i = _zigzag(w_df, zz)
-        pivots.append(("H" if trend_w == 1 else "L", last_i, last_p))
-
-        if len(pivots) >= 2:
-            p_prev, p_last = pivots[-2][2], pivots[-1][2]
-            fib_hi, fib_lo = max(p_prev, p_last), min(p_prev, p_last)
-            wave_is_down = p_prev > p_last
-            fib_tag = f"{lvl_tag}"
-
-        vis_piv = []
-        for t, i, p in pivots:
-            if w_df.index[i] >= view_start:
-                d_str = w_df.index[i].strftime("%m/%d")
-                vis_piv.append((d_str, p, t, "" if (d_str, t) in labeled else t))
-                labeled.add((d_str, t))
-        if len(vis_piv) >= 2:
-            w_color = "#7C3AED" if lvl_tag == "中短" else "#D97706"
-            fig.add_trace(go.Scatter(
-                x=[x[0] for x in vis_piv],
-                y=[x[1] for x in vis_piv],
-                mode="lines+markers+text",
-                text=[x[3] for x in vis_piv],
-                textposition=["top center" if x[2] == "H" else "bottom center" for x in vis_piv],
-                textfont=dict(size=9, color=w_color),
-                line=dict(color=w_color, width=1.6, dash="dot"),
-                marker=dict(size=5, color=w_color),
-                name=f"🌊{lvl_tag}浪",
-            ))
-
-    # 🎯 專業看盤軟體設計：水平線只畫線，所有價位標籤整齊排在「圖表正右方外側邊欄」，100% 不壓到任何一根 K 線！
-    is_etf_chart = str(title).strip().startswith("00")
-    ft_c = lambda v: fmt_tick(v, is_etf_chart)
-    fib_sw = max(fib_hi - fib_lo, 1e-6)
-    lvl_specs = [
-        (0.500, "#7C3AED", "賣壓0.5" if wave_is_down else "買點0.5", 10),
-        (0.618, "#DB2777", "強壓0.618" if wave_is_down else "黃金0.618", 0),
-        (0.786, "#475569", "極限0.786" if wave_is_down else "防守0.786", -10),
-    ]
-    for r, col, nm, y_nudge in lvl_specs:
-        v = fib_hi - fib_sw * r
-        fig.add_hline(y=v, line_dash="dash", line_color=col, line_width=1.1, opacity=0.8)
-        fig.add_annotation(
-            xref="paper", x=1.008, xanchor="left",
-            yref="y", y=v, yanchor="middle", yshift=y_nudge,
-            text=f"<b>{nm} {ft_c(v)}</b>",
-            showarrow=False,
-            font=dict(size=10, color="#FFFFFF"),
-            bgcolor=col,
-            borderpad=3,
-        )
 
     latest_st, latest_dir = float(st_line_full.iloc[-1]), int(st_dir_full.iloc[-1])
-    st_badge = f"🟢 ST多頭支撐: {ft_c(latest_st)} ｜ 波浪基準: {fib_tag}浪" if latest_dir == 1 else f"🔴 ST空頭壓力: {ft_c(latest_st)} ｜ 波浪基準: {fib_tag}浪"
+    st_badge = f"🟢 ST多頭支撐：{ft_c(latest_st)} ｜ 均線：5日(金) / 月(粉) / 季(藍) / 半年(綠)" if latest_dir == 1 else f"🔴 ST空頭壓力：{ft_c(latest_st)} ｜ 均線：5日(金) / 月(粉) / 季(藍) / 半年(綠)"
 
     fig.update_layout(
-        title=dict(text=f"📈 {title}<br><sup>{st_badge}</sup>", font=dict(size=15), y=0.98, x=0),
+        title=dict(text=f"<b>📈 {title}</b><br><span style='font-size:12px;color:#475569;'>{st_badge}</span>", font=dict(size=15, color="#0F172A"), y=0.98, x=0),
         dragmode="pan",
         xaxis_rangeslider_visible=False,
         height=560,
-        margin=dict(l=45, r=118, t=95, b=30),  # 右側留出 118px 專屬價格標籤區，完全不與 K 線重疊
+        plot_bgcolor="#FFFFFF",
+        paper_bgcolor="#FFFFFF",
+        margin=dict(l=45, r=118, t=95, b=30),
         legend=dict(orientation="h", y=1.02, x=0, yanchor="bottom", font=dict(size=11)),
-        xaxis=dict(type="category", nticks=10, showgrid=True, gridcolor="rgba(128,128,128,0.12)"),
-        yaxis=dict(fixedrange=True, showgrid=True, gridcolor="rgba(128,128,128,0.15)"),
+        xaxis=dict(type="category", nticks=10, showgrid=True, gridcolor="rgba(148,163,184,0.15)"),
+        yaxis=dict(fixedrange=True, showgrid=True, gridcolor="rgba(148,163,184,0.18)")
     )
     st.plotly_chart(
         fig,
