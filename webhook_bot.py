@@ -739,9 +739,9 @@ def analyze_single_stock_v6(stock_id, include_backtest=True, include_inst=True, 
                 next_fib_txt = f"AI動態測距 {ft(est_p)} 元"
             reb_stop = close_stop
         action_summary = f"⏳ 尚未滿足止跌／突破共振條件，建議耐心等待。{pat_suffix}"
-        buy_advice = f"低接等 {next_fib_txt}；追強等站上 {ft(prev_20d_high)} 元"
-        res_tgt = ma20 if curr_c < ma20 else prev_20d_high
-        sell_advice = f"若持有，觸及{'月線' if curr_c < ma20 else '前高壓力'} {ft(res_tgt)} 元可先分批落袋"
+        trig_txt = f"追強等站上 {ft(prev_20d_high)} 元" if prev_20d_high > curr_c else f"守穩 {ft(ma20)} 元續抱"
+        buy_advice = f"低接等 {next_fib_txt}；{trig_txt}"
+        sell_advice = take_profit
         stop_advice = f"收盤價跌破 {ft(reb_stop)} 元停損（防盤中下影線洗盤）"
     res = {
         "id": stock_id, "name": name, "inst_5d": inst_5d, "mode": mode, "short_tag": short_tag, "is_live": is_live,
