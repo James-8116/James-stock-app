@@ -609,9 +609,9 @@ def render_chart(df, title):
         dragmode="pan",
         xaxis_rangeslider_visible=False,
         height=560,
-        margin=dict(l=45, r=118, t=95, b=30),  # 右側留出 118px 專屬價格標籤區，完全不與 K 線重疊
+        margin=dict(l=40, r=90, t=95, b=35),
         legend=dict(orientation="h", y=1.02, x=0, yanchor="bottom", font=dict(size=11)),
-        xaxis=dict(type="category", tickmode="auto", showgrid=True, gridcolor="rgba(128,128,128,0.12)"),
+        xaxis=dict(type="category", tickmode="auto", tickangle=0, maxallowedticks=40, showgrid=True, gridcolor="rgba(128,128,128,0.12)"),
         yaxis=dict(fixedrange=True, showgrid=True, gridcolor="rgba(128,128,128,0.15)"),
     )
     st.plotly_chart(
