@@ -513,9 +513,25 @@ def render_chart(df, title):
                 holding = False
 
     if bx:
-        fig.add_trace(go.Scatter(x=bx, y=by, mode="markers+text", name="買點", text=bt, textposition="bottom center", textfont=dict(color="#DC2626", size=10), marker=dict(symbol="triangle-up", size=10, color="#EF4444")))
+        fig.add_trace(go.Scatter(x=bx, y=by, mode="markers", name="買點", text=bt, hoverinfo="x+text", marker=dict(symbol="triangle-up", size=10, color="#EF4444")))
+        for k, (x_v, y_v, txt_v) in enumerate(zip(bx, by, bt)):
+            fig.add_annotation(
+                x=x_v, y=y_v, text=f"<b>{txt_v}</b>",
+                showarrow=True, arrowhead=0, arrowwidth=1, arrowcolor="rgba(220,38,38,0.4)",
+                ax=0, ay=16 + (k % 2) * 18,
+                font=dict(color="#DC2626", size=10),
+                bgcolor="rgba(254,242,242,0.92)", bordercolor="rgba(220,38,38,0.3)", borderwidth=1, borderpad=2
+            )
     if sx:
-        fig.add_trace(go.Scatter(x=sx, y=sy, mode="markers+text", name="賣點", text=stxt, textposition="top center", textfont=dict(color="#15803D", size=10), marker=dict(symbol="triangle-down", size=10, color="#16A34A")))
+        fig.add_trace(go.Scatter(x=sx, y=sy, mode="markers", name="賣點", text=stxt, hoverinfo="x+text", marker=dict(symbol="triangle-down", size=10, color="#16A34A")))
+        for k, (x_v, y_v, txt_v) in enumerate(zip(sx, sy, stxt)):
+            fig.add_annotation(
+                x=x_v, y=y_v, text=f"<b>{txt_v}</b>",
+                showarrow=True, arrowhead=0, arrowwidth=1, arrowcolor="rgba(21,128,61,0.4)",
+                ax=0, ay=-(16 + (k % 2) * 18),
+                font=dict(color="#15803D", size=10),
+                bgcolor="rgba(240,253,244,0.92)", bordercolor="rgba(21,128,61,0.3)", borderwidth=1, borderpad=2
+            )
 
     # 🌊 自適應多時間尺度波浪理論（永遠保留中短與大浪圖例，以波浪轉折算買賣點）
     w_scales = st.session_state.get("wave_cfg") or (
@@ -595,7 +611,7 @@ def render_chart(df, title):
         height=560,
         margin=dict(l=45, r=118, t=95, b=30),  # 右側留出 118px 專屬價格標籤區，完全不與 K 線重疊
         legend=dict(orientation="h", y=1.02, x=0, yanchor="bottom", font=dict(size=11)),
-        xaxis=dict(type="category", nticks=10, showgrid=True, gridcolor="rgba(128,128,128,0.12)"),
+        xaxis=dict(type="category", tickmode="auto", showgrid=True, gridcolor="rgba(128,128,128,0.12)"),
         yaxis=dict(fixedrange=True, showgrid=True, gridcolor="rgba(128,128,128,0.15)"),
     )
     st.plotly_chart(
