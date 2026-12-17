@@ -457,11 +457,12 @@ def detect_sell(df, rsi=None):
 
 # ================= K 線圖 =================
 def render_chart(df, title):
-    days = st.radio("📅 K 線天數：", (30, 60, 120, 180), index=1, horizontal=True, format_func=lambda x: f"近 {x} 日", key=f"cd_{title}")
-    lb = min(days, len(df))
+    days = st.radio("🗓️ K 線天數：", (30, 60, 120, 180), index=1, horizontal=True, format_func=lambda x: f"近 {x} 日", key=f"cd_{title}")
+    init_lb = min(days, len(df))
+    lb = min(250, len(df))
     sub = df.iloc[-lb:]
-    ds = [d.strftime("%m/%d") for d in sub.index]
-    hw, lw = float(sub["High"].max()), float(sub["Low"].min())
+    ds = [d.strftime("%Y/%m/%d") if d.year != df.index[-1].year else d.strftime("%m/%d") for d in sub.index]
+    hw, lw = float(sub["High"].iloc[-init_lb:].max()), float(sub["Low"].iloc[-init_lb:].min())
 
     fig = go.Figure([go.Candlestick(
         x=ds, open=sub["Open"], high=sub["High"], low=sub["Low"], close=sub["Close"],
@@ -611,7 +612,7 @@ def render_chart(df, title):
         height=560,
         margin=dict(l=40, r=90, t=95, b=35),
         legend=dict(orientation="h", y=1.02, x=0, yanchor="bottom", font=dict(size=11)),
-        xaxis=dict(type="category", tickmode="auto", tickangle=0, showgrid=True, gridcolor="rgba(128,128,128,0.12)"),
+        xaxis=dict(type="category", range=[max(0, lb - init_lb) - 0.5, lb - 0.5], tickmode="auto", tickangle=0, showgrid=True, gridcolor="rgba(128,128,128,0.12)"),
         yaxis=dict(fixedrange=True, showgrid=True, gridcolor="rgba(128,128,128,0.15)"),
     )
     st.plotly_chart(
