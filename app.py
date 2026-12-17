@@ -1419,11 +1419,23 @@ with t3:
             is_etf = c.startswith("00")
             ft = lambda v: fmt_tick(v, is_etf)
 
+            # 計算現價上方最近的結構壓力（月線 / 季線 / 半年線 / 年線 / 20日高 / 60日高）
+            cands_res = [
+                (v, nm) for v, nm in ((m20, "月線"), (m60, "季線"), (m120, "半年線"), (m240, "年線"), (h20, "20日高"), (h60, "60日高"))
+                if v is not None and not pd.isna(v) and v > cc * 1.005
+            ]
+            if cands_res:
+                res_v, res_nm = min(cands_res, key=lambda x: x[0])
+                next_res_txt = f"{res_nm}({ft(res_v)})"
+            else:
+                next_res_txt = f"前高({ft(max(h20, cc * 1.065))})"
+
+            has_trend_buy = any(any(kw in b for kw in ("突破", "主升", "翻綠", "穿三線", "旗型", "三角", "島狀", "吞噬", "止跌", "破底翻")) for b in bt)
+
             if cc >= m20 and st_dir == 1:
                 sup_b = max(m5, st_val) if max(m5, st_val) <= cc * 1.01 else m20
                 buy_rng = f"{ft(sup_b * 0.995)}~{ft(sup_b * 1.008)}"
-                tgt_p = max(h20, cc * 1.065)
-                sell_rng = f"前高 {ft(tgt_p)} / 守ST({ft(st_val)})"
+                sell_rng = f"過壓看 {next_res_txt} / 守ST({ft(st_val)})" if has_trend_buy else f"前高 {ft(max(h20, cc * 1.065))} / 守ST({ft(st_val)})"
             else:
                 all_sups = [x for x in (f6, m60, f7, m120, m240, l60) if x is not None and not pd.isna(x) and x > 0]
                 below_sups = [x for x in all_sups if x <= cc * 1.002]
@@ -1436,8 +1448,14 @@ with t3:
                     est_low = max(min(fib_ext127, atr_chan, cc * 0.985), cc * 0.91)
                     est_high = max(min(max(fib_ext127, atr_chan), cc * 0.992), est_low * 1.012)
                     buy_rng = f"⚡測距 {ft(est_low)}~{ft(est_high)}"
-                res_p = m20 if cc < m20 else (st_val if st_dir == -1 else h20)
-                sell_rng = f"觸月線({ft(res_p)})落袋" if cc < m20 else f"壓力 {ft(res_p)} 落袋"
+
+                if has_trend_buy:
+                    sell_rng = f"壓力 {next_res_txt} / {LOCK_TXT}{ft(cc * LOCK_M)}"
+                elif cc < m20:
+                    sell_rng = f"觸月線({ft(m20)})落袋"
+                else:
+                    res_p = st_val if st_dir == -1 else h20
+                    sell_rng = f"壓力 {ft(res_p)} 落袋"
 
             rows.append({"股票": lbl, "現價": f"{'⚡' if c in live else ''}{ft(cc)} ({(cc - pc) / pc * 100:+.1f}%)",
                          "買點區間": buy_rng, "目標賣點": sell_rng, "訊號": pat})
