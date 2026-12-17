@@ -601,7 +601,7 @@ def build_payload(twii, is_bear, bo, rb, lb, session_tag="📊盤後總結"):
             body += [{"type": "separator", "margin": "md"}, build_box(f"{title} ({len(items)}檔)", col, items)]
     bubble = {
         "type": "bubble", "size": "mega",
-         "header": BOX([T(f"📊 台股 AI 三引擎選股｜{session_tag} ({now})", "md", weight="bold", color="#FFFFFF"),
+        "header": BOX([T(f"📊 台股 AI 三引擎選股｜{session_tag}", "md", weight="bold", color="#FFFFFF", adjustMode="shrink-to-fit"),
                        T(f"推播時間：{now}", "xs", color="#E2E8F0", margin="xs")],
                       backgroundColor="#991B1B" if is_bear else "#1E3A8A", paddingAll="14px"),
         "body": BOX(body),
