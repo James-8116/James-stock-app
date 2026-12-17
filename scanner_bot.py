@@ -634,6 +634,30 @@ def load_watchlist():
         print("讀取 watchlist.json 失敗：", e)
         return []
 
+def load_daily_picks():
+    """讀取本機或 GitHub 的 daily_picks.json，回傳最新盤後精選代號清單"""
+    picks_file = os.path.join(BASE_DIR, "daily_picks.json")
+    raw = None
+    if GH_TOKEN and GH_REPO:
+        try:
+            r = requests.get(f"{GH_API_BASE}{GH_REPO}/contents/daily_picks.json",
+                             headers={"Authorization": f"token {GH_TOKEN}", "Accept": "application/vnd.github.v3+json"}, timeout=6)
+            if r.status_code == 200:
+                raw = json.loads(base64.b64decode(r.json()["content"]).decode("utf-8"))
+        except Exception as e:
+            print("讀取雲端 daily_picks 失敗：", e)
+    if raw is None and os.path.exists(picks_file):
+        try:
+            with open(picks_file, encoding="utf-8") as f:
+                raw = json.load(f)
+        except Exception as e:
+            print("讀取本機 daily_picks 失敗：", e)
+    if isinstance(raw, dict):
+        ids = [str(x).strip().upper() for x in raw.get("all_ids", [])]
+        return [c for c in dict.fromkeys(ids) if re.fullmatch(r"(?:00\d{3,4}[A-Za-z]?|\d{4})", c)]
+    return []
+
+
 
 def get_live_quotes(codes):
     """證交所 MIS 一次查多檔盤中即時報價 → {代號: {price, yesterday, open, high, low, volume, date, name, suffix}}"""
@@ -828,10 +852,13 @@ def alert_main():
     if not LINE_TOKEN or not LINE_USER_ID:
         print("未設定 LINE 環境變數，略過")
         return
-    codes = load_watchlist()
+    wl_codes = load_watchlist()
+    pick_codes = load_daily_picks()
+    codes = list(dict.fromkeys(wl_codes + pick_codes))
     if not codes:
-        print("自選股清單為空，略過")
+        print("自選股與盤後精選清單皆為空，略過")
         return
+    print(f"盤中監控共 {len(codes)} 檔（自選 {len(wl_codes)} 檔 + 盤後精選 {len(pick_codes)} 檔）")
     quotes = get_live_quotes(codes)
     dates = {q["date"] for q in quotes.values() if q["date"]}
     if not quotes or (dates and now.strftime("%Y-%m-%d") not in dates):
