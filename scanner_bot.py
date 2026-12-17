@@ -894,9 +894,6 @@ def build_alert_payload(items, twii, now):
                         "action": {"type": "uri", "label": "📈 開啟看板", "uri": f"{APP_URL}/?watch={codes}"}}]),
     }
     return {"to": LINE_USER_ID, "messages": [{"type": "flex", "altText": f"🔔 盤中買賣訊號 {len(merged_list)} 檔（{now:%H:%M}）", "contents": bubble}]}
-    }
-    return {"to": LINE_USER_ID, "messages": [{"type": "flex", "altText": f"🔔 盤中買賣訊號 {len(items)} 則（{now:%H:%M}）", "contents": bubble}]}
-
 
 def alert_main():
     """盤中輪詢自選股：有「新」的買賣訊號才推播；同一檔同一訊號當天只推一次（記錄在 alert_state.json）"""
