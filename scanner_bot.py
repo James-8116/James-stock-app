@@ -577,14 +577,15 @@ def build_box(title, color, items):
                       cornerRadius="4px", paddingAll="2px", alignItems="center", justifyContent="center",
                       action={"type": "message", "label": f"新增 {x['id']}", "text": f"新增 {x['id']}"})
         rows.append(BOX([
-            BOX([T(f"{x['id']} {x['name']} {pat}".strip(), weight="bold", color="#0F172A", flex=5, wrap=True),
-                 T(x["pstr"], "xs", color="#DC2626" if "+" in x["pstr"] else "#16A34A", align="end", flex=3), add_btn],
+            BOX([T(f"{x['id']} {x['name']}", weight="bold", color="#0F172A", flex=4, wrap=True),
+                 T(x["pstr"], "xs", weight="bold", color="#DC2626" if "+" in x["pstr"] else "#16A34A", align="end", flex=4, adjustMode="shrink-to-fit"),
+                 add_btn],
                 "horizontal", alignItems="center"),
+            *([T(pat, "xs", color="#7C3AED", weight="bold", margin="xs", wrap=True)] if pat else []),
             T(f"買點: {x['buy']} ｜ 停利: {x['sell']}", "xs", color="#334155", margin="xs", wrap=True),
             T(f"防守: {x['stop']} ｜ {x['note']} {inst}".strip(), "xs", color="#64748B", margin="xs", wrap=True),
         ], margin="md", paddingAll="8px", backgroundColor="#F8FAFC", cornerRadius="6px"))
     return BOX(rows, margin="md")
-
 
 def build_payload(twii, is_bear, bo, rb, lb, session_tag="📊盤後總結"):
     now = datetime.now(TW_TZ).strftime("%Y/%m/%d %H:%M")
@@ -688,13 +689,33 @@ def merge_live(df, q, vol_factor=1.0):
 
 
 def collect_alerts(code, df, name, is_bear):
-    """回傳 [(類型, 標籤, 說明)]（類型 buy / sell）：與看板「買賣訊號」欄位同一套判斷，另加三引擎進場訊號"""
-    out = [("sell", t, "") for t in detect_sell(df)]
+    """回傳 [(類型, 標籤, 說明)]（類型 buy / sell）：與看板「買賣訊號」欄位同一套判斷，並補齊操作價位"""
+    is_etf = code.startswith("00")
+    ft = lambda v: fmt_tick(v, is_etf)
+    cc = float(df["Close"].iloc[-1])
+    m5 = float(df["Close"].rolling(5).mean().iloc[-1])
+    m20 = float(df["Close"].rolling(20).mean().iloc[-1])
+    lock = f"{LOCK_TXT}{ft(cc * LOCK_M)}"
+    stop_txt = f"收盤破 {ft(cc * STOP_M)} ({STOP_TXT})"
+
+    out = []
+    # 賣出/警示訊號（補充防守或停利參考）
+    for t in detect_sell(df):
+        res_tgt = m20 if cc < m20 else float(df["High"].iloc[-20:].max())
+        out.append(("sell", t, f"現價 {ft(cc)}｜反彈不過 {ft(res_tgt)} 建議減碼｜{stop_txt}"))
+
+    # 買進型態訊號（自動附上買點區間、停利與防守價）
     buys, _ = detect_patterns(df, True)
     _, st_dir = calc_supertrend(df, period=10, multiplier=3.0)
     if int(st_dir.iloc[-1]) == 1 and int(st_dir.iloc[-2]) == -1:
         buys = ["🟢ST翻綠"] + buys
-    out += [("buy", t, "") for t in buys]
+
+    default_buy = f"{ft(cc * 0.99)}~{ft(cc * 1.005)}"
+    default_sell = f"觸月線({ft(m20)})落袋｜{lock}" if cc < m20 else f"{lock}｜守5日({ft(m5)})"
+    for t in buys:
+        out.append(("buy", t, f"買點 {default_buy} ｜ 停利 {default_sell} ｜ 防守 {stop_txt}"))
+
+    # 三引擎進場訊號
     for tag, hit in zip(("🚀引擎A", "📉引擎B", "🧲引擎C"), scan_stock(df, {"id": code, "name": name}, is_bear, 0, 0)):
         if hit:
             out.append(("buy", f"{tag} {hit['note']}", f"買點 {hit['buy']} ｜ 停利 {hit['sell']} ｜ 防守 {hit['stop']}"))
@@ -777,7 +798,8 @@ def build_alert_payload(items, twii, now):
         buy = kind == "buy"
         rows.append(BOX([
             BOX([T(f"{'🟢買' if buy else '🔴賣'} {code} {name}", weight="bold", color="#0F172A", flex=5, wrap=True),
-                 T(px, "xs", color="#DC2626" if "+" in px else "#16A34A", align="end", flex=3)], "horizontal", alignItems="center"),
+                 T(px, "xs", weight="bold", color="#DC2626" if "+" in px else "#16A34A", align="end", flex=4, adjustMode="shrink-to-fit")],
+                "horizontal", alignItems="center"),
             T(tag, color="#B91C1C" if buy else "#15803D", weight="bold", margin="xs", wrap=True),
             *([T(detail, "xs", color="#475569", margin="xs", wrap=True)] if detail else []),
         ], margin="md", paddingAll="8px", backgroundColor="#F8FAFC", cornerRadius="6px"))
