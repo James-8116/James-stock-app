@@ -753,7 +753,7 @@ def merge_live(df, q, vol_factor=1.0):
 
 
 def collect_alerts(code, df, name, is_bear):
-    """回傳 [(類型, 標籤, 說明)]（類型 buy / sell）：與看板「買賣訊號」欄位同一套判斷，並補齊操作價位"""
+    """回傳 [(類型, 標籤, 說明)]（類型 buy / sell）：與看板「買賣訊號」欄位同一套判斷，並補齊完整賣出價建議"""
     is_etf = code.startswith("00")
     ft = lambda v: fmt_tick(v, is_etf)
     cc = float(df["Close"].iloc[-1])
@@ -762,20 +762,39 @@ def collect_alerts(code, df, name, is_bear):
     lock = f"{LOCK_TXT}{ft(cc * LOCK_M)}"
     stop_txt = f"收盤破 {ft(cc * STOP_M)} ({STOP_TXT})"
 
+    # 計算現價上方最近的結構壓力（月線 / 季線 / 半年線 / 年線 / 前高）作為賣出價參考
+    h20 = float(df["High"].iloc[-20:].max())
+    h60 = float(df["High"].iloc[-60:].max()) if len(df) >= 60 else h20
+    cands_res = [
+        (float(df["Close"].rolling(p).mean().iloc[-1]), nm)
+        for p, nm in ((20, "月線"), (60, "季線"), (120, "半年線"), (240, "年線"))
+        if len(df) >= p
+    ] + [(h20, "20日高"), (h60, "60日高")]
+    above_res = [(v, nm) for v, nm in cands_res if not pd.isna(v) and v > cc * 1.005]
+    if above_res:
+        res_v, res_nm = min(above_res, key=lambda x: x[0])
+        res_hint = f"{res_nm}({ft(res_v)})"
+    else:
+        res_hint = f"前高({ft(max(h20, cc * 1.065))})"
+
     out = []
     # 賣出/警示訊號（補充防守或停利參考）
     for t in detect_sell(df):
-        res_tgt = m20 if cc < m20 else float(df["High"].iloc[-20:].max())
+        res_tgt = m20 if cc < m20 else h20
         out.append(("sell", t, f"現價 {ft(cc)}｜反彈不過 {ft(res_tgt)} 建議減碼｜{stop_txt}"))
 
-    # 買進型態訊號（自動附上買點區間、停利與防守價）
+    # 買進型態訊號（附上買點區間、短線壓力目標＋鎖利賣出價、防守停損）
     buys, _ = detect_patterns(df, False)
     _, st_dir = calc_supertrend(df, period=10, multiplier=3.0)
     if int(st_dir.iloc[-1]) == 1 and int(st_dir.iloc[-2]) == -1:
         buys = ["🟢ST翻綠"] + buys
 
     default_buy = f"{ft(cc * 0.99)}~{ft(cc * 1.005)}"
-    default_sell = f"觸月線({ft(m20)})落袋｜{lock}" if cc < m20 else f"{lock}｜守5日({ft(m5)})"
+    if cc < m20:
+        default_sell = f"壓力 {res_hint} 分批落袋｜{lock}"
+    else:
+        default_sell = f"{lock}｜過壓看 {res_hint}｜守5日({ft(m5)})"
+
     for t in buys:
         out.append(("buy", t, f"買點 {default_buy} ｜ 停利 {default_sell} ｜ 防守 {stop_txt}"))
 
@@ -784,7 +803,6 @@ def collect_alerts(code, df, name, is_bear):
         if hit:
             out.append(("buy", f"{tag} {hit['note']}", f"買點 {hit['buy']} ｜ 停利 {hit['sell']} ｜ 防守 {hit['stop']}"))
     return out
-
 
 def price_targets(df):
     """與看板同一套：低接目標價＝收盤價下方最近的支撐（若破底則自動改用 ATR 通道＋Fib 1.272 動態測距）；高出目標價＝收盤價上方最近的壓力 → (低接, 高出)"""
@@ -921,6 +939,7 @@ def alert_main():
     mdata = download_all([c + quotes[c]["suffix"] for c in codes if c in quotes])
     state = load_alert_state(now.strftime("%Y-%m-%d"))
     vf, new, keys = volume_factor(now), [], []
+    TREND_BUY_KEYS = ("突破", "主升", "翻綠", "穿三線", "旗型", "三角", "島狀", "吞噬", "止跌", "破底翻", "引擎A", "引擎C")
     for code in codes:
         q = quotes.get(code)
         df = mdata.get(code + q["suffix"]) if q else None
@@ -932,7 +951,13 @@ def alert_main():
             df = merge_live(df, q, vf)
             cc, pc = float(df["Close"].iloc[-1]), float(df["Close"].iloc[-2])
             px = f"{fmt_tick(cc, code.startswith('00'))} ({(cc - pc) / pc * 100:+.1f}%)"
-            for kind, tag, detail in touch_alerts(done, q, code.startswith("00")) + collect_alerts(code, df, q["name"], is_bear):
+
+            t_alerts = touch_alerts(done, q, code.startswith("00"))
+            c_alerts = collect_alerts(code, df, q["name"], is_bear)
+            if any(k == "buy" and any(kw in t for kw in TREND_BUY_KEYS) for k, t, _ in c_alerts):
+                t_alerts = [a for a in t_alerts if not (a[0] == "sell" and "高出目標" in a[1])]
+
+            for kind, tag, detail in t_alerts + c_alerts:
                 key = f"{code}|{kind}|{tag}"
                 if key not in state["sent"]:
                     new.append((code, q["name"], px, kind, tag, detail))
