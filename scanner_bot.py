@@ -769,7 +769,7 @@ def collect_alerts(code, df, name, is_bear):
         out.append(("sell", t, f"現價 {ft(cc)}｜反彈不過 {ft(res_tgt)} 建議減碼｜{stop_txt}"))
 
     # 買進型態訊號（自動附上買點區間、停利與防守價）
-    buys, _ = detect_patterns(df, True)
+    buys, _ = detect_patterns(df, False)
     _, st_dir = calc_supertrend(df, period=10, multiplier=3.0)
     if int(st_dir.iloc[-1]) == 1 and int(st_dir.iloc[-2]) == -1:
         buys = ["🟢ST翻綠"] + buys
@@ -916,6 +916,7 @@ def alert_main():
             continue
         try:
             done = df[df.index.strftime("%Y-%m-%d") < now.strftime("%Y-%m-%d")]  # 只含已收盤的日K（算目標價用）
+            df["Volume"] = df["Volume"].astype(float)
             df = merge_live(df, q, vf)
             cc, pc = float(df["Close"].iloc[-1]), float(df["Close"].iloc[-2])
             px = f"{fmt_tick(cc, code.startswith('00'))} ({(cc - pc) / pc * 100:+.1f}%)"
