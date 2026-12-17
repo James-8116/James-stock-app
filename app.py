@@ -565,6 +565,7 @@ def render_chart(df, title):
         fig.add_trace(go.Scatter(x=sx, y=sy, mode="markers", name="賣點", marker=dict(symbol="triangle-down", size=9, color="#059669")))
 
     # 4. 費波那契關鍵支撐線＋右側精緻標籤＋最新收盤價高亮
+    ft_c = lambda v: fmt_tick(v, any(k in title for k in ("00", "ETF")))
     if len(df) >= 60:
         h60 = float(df["High"].iloc[-60:].max())
         l60 = float(df["Low"].iloc[-60:].min())
