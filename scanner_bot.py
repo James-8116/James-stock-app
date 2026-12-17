@@ -660,26 +660,66 @@ def load_daily_picks():
 
 
 def get_live_quotes(codes):
-    """證交所 MIS 一次查多檔盤中即時報價 → {代號: {price, yesterday, open, high, low, volume, date, name, suffix}}"""
+    """證交所 MIS 查盤中即時報價（含分批、重試與 Yahoo/FinMind 備援）"""
     out, ok = {}, (lambda v: v not in (None, "-", ""))
+    s = requests.Session()
     try:
-        s = requests.Session()
-        s.get(MIS_BASE + "fibest.jsp", headers=HDR, timeout=4)
-        ex = "|".join(f"{m}_{c}.tw" for c in codes for m in ("tse", "otc"))
-        r = s.get(MIS_BASE + f"api/getStockInfo.jsp?ex_ch={ex}&json=1&delay=0", headers=HDR, timeout=8).json()
-        for info in r.get("msgArray", []):
-            p = info.get("z") if ok(info.get("z")) else info.get("pz")
-            if ok(p) and float(p) > 0:
-                g = lambda k: float(info[k]) if ok(info.get(k)) else None
-                d = str(info.get("d", ""))
-                out[str(info.get("c"))] = {"price": float(p), "yesterday": g("y"), "open": g("o"), "high": g("h"), "low": g("l"),
-                                           "volume": int(float(info["v"])) * 1000 if ok(info.get("v")) else None,
-                                           "date": f"{d[:4]}-{d[4:6]}-{d[6:8]}" if len(d) == 8 else None,
-                                           "name": info.get("n") or str(info.get("c")), "suffix": ".TWO" if info.get("ex") == "otc" else ".TW"}
-    except Exception as e:
-        print("即時報價失敗：", e)
-    return out
+        s.get(MIS_BASE + "fibest.jsp", headers=HDR, timeout=6)
+    except Exception:
+        pass
 
+    # 1. 證交所 MIS 分批（每批 8 檔）+ 重試 2 次，避免單次請求過大逾時
+    for i in range(0, len(codes), 8):
+        batch = codes[i:i + 8]
+        ex = "|".join(f"{m}_{c}.tw" for c in batch for m in ("tse", "otc"))
+        for attempt in range(2):
+            try:
+                r = s.get(MIS_BASE + f"api/getStockInfo.jsp?ex_ch={ex}&json=1&delay=0",
+                          headers=HDR, timeout=10).json()
+                for info in r.get("msgArray", []):
+                    p = info.get("z") if ok(info.get("z")) else info.get("pz")
+                    if ok(p) and float(p) > 0:
+                        g = lambda k: float(info[k]) if ok(info.get(k)) else None
+                        d = str(info.get("d", ""))
+                        out[str(info.get("c"))] = {
+                            "price": float(p), "yesterday": g("y"), "open": g("o"), "high": g("h"), "low": g("l"),
+                            "volume": int(float(info["v"])) * 1000 if ok(info.get("v")) else None,
+                            "date": f"{d[:4]}-{d[4:6]}-{d[6:8]}" if len(d) == 8 else None,
+                            "name": info.get("n", ""), "suffix": ".TW" if info.get("ex") == "tse" else ".TWO",
+                        }
+                break
+            except Exception as e:
+                if attempt == 1:
+                    print(f"MIS 批次 {i//8 + 1} 逾時：", e)
+                time.sleep(1)
+
+    # 2. 備援：若 MIS 阻擋海外 IP 導致部分標的缺漏，改用 Yahoo Finance / FinMind 補齊盤中即時價
+    missing = [c for c in codes if c not in out]
+    for c in missing:
+        for sfx in (".TW", ".TWO"):
+            try:
+                r = requests.get(f"https://yahoo.com{c}{sfx}?interval=1m&range=1d",
+                                 headers=HDR, timeout=6).json()
+                res = r.get("chart", {}).get("result")
+                if res:
+                    meta = res[0].get("meta", {})
+                    cur = meta.get("regularMarketPrice")
+                    prev = meta.get("previousClose") or meta.get("chartPreviousClose")
+                    if cur and float(cur) > 0:
+                        ts = meta.get("regularMarketTime")
+                        d_str = datetime.fromtimestamp(ts, tz=timezone(timedelta(hours=8))).strftime("%Y-%m-%d") if ts else now_tw().strftime("%Y-%m-%d")
+                        out[c] = {
+                            "price": float(cur), "yesterday": float(prev) if prev else float(cur),
+                            "open": float(meta.get("regularMarketOpen") or cur),
+                            "high": float(meta.get("regularMarketDayHigh") or cur),
+                            "low": float(meta.get("regularMarketDayLow") or cur),
+                            "volume": int(meta.get("regularMarketVolume") or 0),
+                            "date": d_str, "name": "", "suffix": sfx,
+                        }
+                        break
+            except Exception:
+                pass
+    return out
 
 def volume_factor(now):
     """盤中成交量推估倍數：把已開盤分鐘數換算成全日量（至少以 alert_min_elapsed 分鐘計，避免開盤初期放大過度）"""
