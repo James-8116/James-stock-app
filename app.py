@@ -508,11 +508,31 @@ def render_chart(df, title):
         fillcolor="rgba(225, 29, 72, 0.06)", showlegend=False, hoverinfo="skip", connectgaps=False
     ))
 
-    # 3. 買賣訊號標記（僅顯示近 30 日＋同日合併＋自動階梯防重疊）
-    bx, by, sx, sy = [], [], [], []
+    # 3. 柔和化波浪轉折折線（中短浪 & 大浪波）
+    for order, nm, col in ((3, "中短浪", "rgba(99, 102, 241, 0.5)"), (8, "大浪波", "rgba(217, 119, 6, 0.6)")):
+        try:
+            pivots = find_zigzag_pivots(df, order=order)
+            vis_p = [(idx - (len(df) - lb), val, ptype) for idx, val, ptype in pivots if idx >= (len(df) - lb)]
+            if len(vis_p) >= 2:
+                fig.add_trace(go.Scatter(
+                    x=[ds[p[0]] for p in vis_p],
+                    y=[p[1] for p in vis_p],
+                    mode="lines+markers+text",
+                    name=nm,
+                    line=dict(color=col, width=1.2, dash="dot"),
+                    marker=dict(size=5, color=col),
+                    text=[p[2] for p in vis_p],
+                    textposition=["top center" if p[2] == "H" else "bottom center" for p in vis_p],
+                    textfont=dict(size=9, color=col)
+                ))
+        except Exception:
+            pass
+
+    # 4. 買賣訊號標記（歷史訊號改用純三角＋懸停提示不遮圖；僅最新訊號顯示精簡文字標籤）
+    bx, by, btxt, sx, sy, stxt = [], [], [], [], [], []
     off = len(df) - lb
-    used_b_slots, used_s_slots = [], []
-    recent_idx_start = max(0, lb - 30)
+    recent_idx_start = max(0, lb - 45)
+    latest_b_info, latest_s_info = None, None
 
     for idx in range(recent_idx_start, lb):
         if off + idx < 60:
@@ -522,47 +542,50 @@ def render_chart(df, title):
         s_tags = detect_sell(sl)
 
         if b_tags:
-            low_p = float(sl["Low"].iloc[-1])
-            bx.append(ds[idx])
-            by.append(low_p * 0.992)
-            lvl = 0
-            while any(abs(idx - px) <= 3 and pl == lvl for px, pl in used_b_slots):
-                lvl += 1
-            used_b_slots.append((idx, lvl))
+            low_p = float(sl["Low"].iloc[-1]) * 0.992
             clean_b = "｜".join(t.replace("🧲", "").replace("🌊", "").replace("🚀", "") for t in b_tags[:2])
-            fig.add_annotation(
-                x=ds[idx], y=low_p * 0.990,
-                text=f"<b>▲ {clean_b}</b>",
-                showarrow=True, arrowhead=0, arrowwidth=1, arrowcolor="rgba(220, 38, 38, 0.45)",
-                ax=0, ay=18 + lvl * 22,
-                font=dict(size=10, color="#DC2626"),
-                bgcolor="rgba(254, 242, 242, 0.94)",
-                bordercolor="rgba(220, 38, 38, 0.4)", borderwidth=1, borderpad=2
-            )
+            bx.append(ds[idx])
+            by.append(low_p)
+            btxt.append(f"▲ {clean_b}")
+            latest_b_info = (ds[idx], low_p, clean_b)
 
         if s_tags:
-            high_p = float(sl["High"].iloc[-1])
-            sx.append(ds[idx])
-            sy.append(high_p * 1.008)
-            lvl = 0
-            while any(abs(idx - px) <= 3 and pl == lvl for px, pl in used_s_slots):
-                lvl += 1
-            used_s_slots.append((idx, lvl))
+            high_p = float(sl["High"].iloc[-1]) * 1.008
             clean_s = "｜".join(t.replace("⚠️", "").replace("🔻", "") for t in s_tags[:2])
-            fig.add_annotation(
-                x=ds[idx], y=high_p * 1.010,
-                text=f"<b>▼ {clean_s}</b>",
-                showarrow=True, arrowhead=0, arrowwidth=1, arrowcolor="rgba(5, 150, 105, 0.45)",
-                ax=0, ay=-(18 + lvl * 22),
-                font=dict(size=10, color="#047857"),
-                bgcolor="rgba(236, 253, 245, 0.94)",
-                bordercolor="rgba(5, 150, 105, 0.4)", borderwidth=1, borderpad=2
-            )
+            sx.append(ds[idx])
+            sy.append(high_p)
+            stxt.append(f"▼ {clean_s}")
+            latest_s_info = (ds[idx], high_p, clean_s)
 
     if bx:
-        fig.add_trace(go.Scatter(x=bx, y=by, mode="markers", name="買點", marker=dict(symbol="triangle-up", size=9, color="#DC2626")))
+        fig.add_trace(go.Scatter(
+            x=bx, y=by, mode="markers", name="買點", text=btxt, hoverinfo="x+text",
+            marker=dict(symbol="triangle-up", size=9, color="#DC2626")
+        ))
     if sx:
-        fig.add_trace(go.Scatter(x=sx, y=sy, mode="markers", name="賣點", marker=dict(symbol="triangle-down", size=9, color="#059669")))
+        fig.add_trace(go.Scatter(
+            x=sx, y=sy, mode="markers", name="賣點", text=stxt, hoverinfo="x+text",
+            marker=dict(symbol="triangle-down", size=9, color="#059669")
+        ))
+
+    # 僅在「最近一次買點」與「最近一次賣點」畫出單一精緻標籤，徹底告別滿版方框
+    if latest_b_info:
+        fig.add_annotation(
+            x=latest_b_info[0], y=latest_b_info[1],
+            text=f"<b>▲ {latest_b_info[2]}</b>",
+            showarrow=True, arrowhead=0, arrowwidth=1, arrowcolor="rgba(220, 38, 38, 0.5)",
+            ax=0, ay=22, font=dict(size=10, color="#DC2626"),
+            bgcolor="rgba(254, 242, 242, 0.95)", bordercolor="#FCA5A5", borderwidth=1, borderpad=3
+        )
+    if latest_s_info:
+        fig.add_annotation(
+            x=latest_s_info[0], y=latest_s_info[1],
+            text=f"<b>▼ {latest_s_info[2]}</b>",
+            showarrow=True, arrowhead=0, arrowwidth=1, arrowcolor="rgba(5, 150, 105, 0.5)",
+            ax=0, ay=-22, font=dict(size=10, color="#047857"),
+            bgcolor="rgba(236, 253, 245, 0.95)", bordercolor="#6EE7B7", borderwidth=1, borderpad=3
+        )
+
 
     # 4. 費波那契關鍵支撐線＋右側精緻標籤＋最新收盤價高亮
     ft_c = lambda v: fmt_tick(v, any(k in title for k in ("00", "ETF")))
