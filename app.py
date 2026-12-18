@@ -1318,15 +1318,16 @@ if twii:
                 if _src == "cnyes":
                     _q = (json.loads(_txt).get("data") or {}).get("quote") or {}
                     _li = float(_q.get("200009") or _q.get("6") or 0)
-                    _pi = float(_q.get("200010") or _q.get("21") or 0)
+                    _pi = _tw["close"] - _tw["diff"]
                 else:
                     _j = json.loads(_txt[_txt.find("{"):_txt.rfind("}")+1])
                     _ta = (_j.get("ta") or [{}])[-1]
                     _li = float(_ta.get("c") or 0)
-                    _pi = float((_j.get("mem") or {}).get("129") or (_tw["close"] - _tw["diff"]))
+                    _pi = _tw["close"] - _tw["diff"]
                 if _li > 1000 and _pi > 1000:
                     _tw = {**_tw, "close": _li, "diff": _li - _pi, "pct": (_li - _pi) / _pi * 100}
                     break
+
             except Exception:
                 continue
 
