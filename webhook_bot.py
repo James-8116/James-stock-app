@@ -681,7 +681,11 @@ def analyze_single_stock_v6(stock_id, include_backtest=True, include_inst=True, 
     elif has_trend_buy:
         take_profit = f"短壓 {next_res_txt} 分批落袋；或漲逾 {ft(be_trigger)} (+{_dyn_trig*100:.1f}%) 守 5日線 ({ft(trail_5ma)})"
     else:
-        _rebound_tgt = next_res_txt if ma20 < curr_c * 1.04 else f"月線 {ft(ma20)} 元"
+        _sw60 = max(float(df["High"].iloc[-60:].max()) - float(df["Low"].iloc[-60:].min()), 1e-6)
+        _l60 = float(df["Low"].iloc[-60:].min())
+        _cands = [(ma20, "月線"), (ma60, "季線"), (_l60 + _sw60 * 0.382, "Fib0.382"), (_l60 + _sw60 * 0.5, "Fib0.5"), (_l60 + _sw60 * 0.618, "Fib0.618")]
+        _valid = sorted([(p, nm) for p, nm in _cands if p >= curr_c * 1.04], key=lambda x: x[0])
+        _rebound_tgt = f"{_valid[0][1]} {ft(_valid[0][0])} 元" if _valid else f"{ft(be_trigger)} 元"
         take_profit = f"反彈看 {_rebound_tgt} 落袋；或漲逾 {ft(be_trigger)} (+{_dyn_trig*100:.1f}%) 守 5日線 ({ft(trail_5ma)})"
 
     close_stop_txt = f"收盤價跌破 {ft(close_stop)} 元 (-{STOP_PCT}%) 停損"
