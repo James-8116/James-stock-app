@@ -1170,16 +1170,16 @@ def bt_ticker(tk, df, tw, tw_m60, P):
 
 
 # ================= 頁面 =================
-    twii = get_twii(60)
-    if twii:
-        try:
-            _t1m = yf.download("^TWII", period="1d", interval="1m", progress=False)
-            if isinstance(_t1m.columns, pd.MultiIndex):
-                _t1m.columns = _t1m.columns.get_level_values(0)
-            if not _t1m.dropna(subset=["Close"]).empty:
-                _live_idx = float(_t1m.dropna(subset=["Close"])["Close"].iloc[-1])
-                _prev_idx = twii["close"] - twii["diff"]
-                twii = {**twii, "close": _live_idx, "diff": _live_idx - _prev_idx, "pct": (_live_idx - _prev_idx) / max(_prev_idx, 1e-6) * 100}
+twii = get_twii(60)
+if twii:
+    try:
+        _t1m = yf.download("^TWII", period="1d", interval="1m", progress=False)
+        if isinstance(_t1m.columns, pd.MultiIndex):
+            _t1m.columns = _t1m.columns.get_level_values(0)
+        if not _t1m.dropna(subset=["Close"]).empty:
+            _live_idx = float(_t1m.dropna(subset=["Close"])["Close"].iloc[-1])
+            _prev_idx = twii["close"] - twii["diff"]
+            twii = {**twii, "close": _live_idx, "diff": _live_idx - _prev_idx, "pct": (_live_idx - _prev_idx) / max(_prev_idx, 1e-6) * 100}
     except Exception:
         pass
 is_bear = bool(twii and twii["close"] < twii["ma60"])
