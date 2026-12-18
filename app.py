@@ -1180,9 +1180,9 @@ def bt_ticker(tk, df, tw, tw_m60, P):
                 _live_idx = float(_t1m.dropna(subset=["Close"])["Close"].iloc[-1])
                 _prev_idx = twii["close"] - twii["diff"]
                 twii = {**twii, "close": _live_idx, "diff": _live_idx - _prev_idx, "pct": (_live_idx - _prev_idx) / max(_prev_idx, 1e-6) * 100}
-        except Exception:
-            pass
-    is_bear = bool(twii and twii["close"] < twii["ma60"])
+    except Exception:
+        pass
+is_bear = bool(twii and twii["close"] < twii["ma60"])
 
 with st.sidebar:
     st.header("🎯 三引擎選股設定")
