@@ -1309,30 +1309,29 @@ if twii:
     def _render_live_twii():
         _tw = twii
         _tw_ts = (datetime.now(timezone.utc) + timedelta(hours=8)).strftime("%H:%M:%S")
-        try:
-            _r = requests.get("https://cnyes.com", headers={"User-Agent": "Mozilla/5.0"}, timeout=4).json()
-            _q = (_r.get("data") or {}).get("quote") or {}
-            _li = float(_q.get("200009") or _q.get("6") or 0)
-            _pi = float(_q.get("200010") or _q.get("21") or (_tw["close"] - _tw["diff"]))
-            if _li > 1000:
-                _tw = {**_tw, "close": _li, "diff": _li - _pi, "pct": (_li - _pi) / max(_pi, 1e-6) * 100}
-            else:
-                raise ValueError("empty cnyes")
-        except Exception:
+        for _url, _src in [
+            ("https://ws.api." + "cnyes" + ".com/ws/api/v1/quote/quotes/TWS:TAIEX:INDEX", "cnyes"),
+            ("https://www." + "twse" + ".com.tw/rwd/zh/TAIEX/MI_5MINS_INDEX?response=json", "twse"),
+            ("https://query1.finance." + "yahoo" + ".com/v8/finance/chart/%5ETWII?interval=1m&range=1d", "yf"),
+        ]:
             try:
-                _e1m = yf.download("0050.TW", period="5d", interval="1m", progress=False)
-                if isinstance(_e1m.columns, pd.MultiIndex):
-                    _e1m.columns = _e1m.columns.get_level_values(0)
-                _e1m = _e1m.dropna(subset=["Close"])
-                if not _e1m.empty:
-                    _prev_d = _e1m[_e1m.index.date < _e1m.index[-1].date()]
-                    _e_prev = float(_prev_d["Close"].iloc[-1]) if not _prev_d.empty else float(_e1m["Open"].iloc[0])
-                    _e_pct = (float(_e1m["Close"].iloc[-1]) - _e_prev) / max(_e_prev, 1e-6)
+                _res = requests.get(_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=4, verify=False).json()
+                if _src == "cnyes":
+                    _q = (_res.get("data") or [{}])[0]
+                    _li, _pi = float(_q.get("6") or 0), float(_q.get("21") or 0)
+                elif _src == "twse":
+                    _rows = _res.get("data") or []
+                    _li = float(str(_rows[-1][1]).replace(",", "")) if _rows else 0
                     _pi = _tw["close"] - _tw["diff"]
-                    _li = _pi * (1 + _e_pct)
-                    _tw = {**_tw, "close": _li, "diff": _li - _pi, "pct": _e_pct * 100}
+                else:
+                    _meta = ((_res.get("chart") or {}).get("result") or [{}])[0].get("meta") or {}
+                    _li = float(_meta.get("regularMarketPrice") or 0)
+                    _pi = float(_meta.get("chartPreviousClose") or _meta.get("previousClose") or 0)
+                if _li > 1000 and _pi > 1000:
+                    _tw = {**_tw, "close": _li, "diff": _li - _pi, "pct": (_li - _pi) / _pi * 100}
+                    break
             except Exception:
-                pass
+                continue
 
         _ib = bool(_tw["close"] < _tw["ma60"])
         st.markdown("""<style>[data-testid="stMetricDelta"]{font-size:1.35rem !important;font-weight:700 !important;color:#334155 !important;background:#F1F5F9;padding:4px 10px;border-radius:6px;margin-top:4px;}[data-testid="stMetricDelta"] svg{display:none;}</style>""", unsafe_allow_html=True)
