@@ -182,6 +182,45 @@ def _true_range(df):
 
 def calc_atr(df, p=14):
     return _true_range(df).rolling(p).mean()
+def calc_dynamic_target(df, cc, m20, m60, is_etf=False):
+    """依據波浪轉折、黃金分割與 ATR 波動率，動態計算(目標停利價, 目標說明, 動態觸發%, 動態鎖利%, 鎖利文字)"""
+    ft = lambda v: fmt_tick(v, is_etf)
+    hi, lo = df["High"], df["Low"]
+    h60, l60 = float(hi.iloc[-60:].max()), float(lo.iloc[-60:].min())
+    sw = max(h60 - l60, 1e-6)
+
+    # 1. 依 ATR 波動率動態調整保本鎖利門檻（限制在 6.5% ~ 15.0%，鎖利隨之放大為觸發幅度的 40%）
+    atr_v = float(calc_atr(df, 14).iloc[-1]) if len(df) >= 15 else cc * 0.025
+    atr_pct = (atr_v / max(cc, 1e-6)) if not pd.isna(atr_v) else 0.025
+    dyn_trig = min(max(atr_pct * 2.8, R["be_trigger"]), 0.15)
+    dyn_lock = max(dyn_trig * 0.4, R["be_lock"])
+    lock_txt = f"漲{dyn_trig * 100:.1f}%鎖利{ft(cc * (1 + dyn_lock))}"
+
+    # 2. 抓取 ZigZag 波浪主升滿足點（第 1 浪幅度的 1.618 倍）
+    zz = min(max(atr_pct * 3.2, 0.04), 0.14)
+    pivots, _, _, _ = _zigzag(df.iloc[-min(len(df), R["wave_short_days"]):], zz)
+    wave_tgt = None
+    if len(pivots) >= 3 and pivots[-3][0] == "L" and pivots[-2][0] == "H" and pivots[-1][0] == "L":
+        w1 = pivots[-2][2] - pivots[-3][2]
+        if w1 > 0 and pivots[-1][2] > pivots[-3][2]:
+            wave_tgt = pivots[-1][2] + w1 * 1.618
+
+    # 3. 依位階決定主要停利目標（確保目標價高於現價 4% 以上，修正月線低於現價的矛盾）
+    min_tgt = cc * 1.04
+    if cc < m60:
+        cands = [
+            (m20, "月線"), (m60, "季線"),
+            (l60 + sw * 0.382, "Fib0.382"), (l60 + sw * 0.500, "Fib0.5"), (l60 + sw * 0.618, "Fib0.618")
+        ]
+        valid = [(p, nm) for p, nm in cands if p >= min_tgt]
+        tgt_p, tgt_nm = min(valid, key=lambda x: x[0]) if valid else (cc * (1 + dyn_trig), "波幅測距")
+        return tgt_p, f"反彈{tgt_nm}({ft(tgt_p)})落袋", dyn_trig, dyn_lock, lock_txt
+    else:
+        fib_ext = h60 + sw * 0.272
+        atr_tgt = cc + atr_v * 4.5
+        tgt_p = wave_tgt if (wave_tgt and wave_tgt >= min_tgt) else max(fib_ext, atr_tgt, min_tgt)
+        tgt_nm = "波浪1.618x" if (wave_tgt and wave_tgt >= min_tgt) else "波段測距"
+        return tgt_p, f"{tgt_nm}({ft(tgt_p)})", dyn_trig, dyn_lock, lock_txt
 
 
 def calc_supertrend(df, period=10, multiplier=3.0):
@@ -947,7 +986,7 @@ def scan_stock(df, info, is_bear, min_vol, min_price, only_pat):
 
     box_r = (float(hi.iloc[-6:-1].max()) - float(lo.iloc[-6:-1].min())) / max(float(lo.iloc[-6:-1].min()), 1e-6)
     near = lambda lv, tol: abs(cc - lv) / lv <= tol or abs(clow - lv) / lv <= tol
-    lock = f"{LOCK_TXT}{ft(cc * LOCK_M)}"
+    tgt_p, tgt_txt, _, _, lock = calc_dynamic_target(df, cc, m20, m60, is_etf)
 
     def row(suffix, level, buy, sell, stop, sk):
         return {"代號": info["id"], "名稱": f"{info['name']} {suffix}", "型態": pstr, "位階": level, "現價": f"{ft(cc)} ({pct:+.1f}%)",
@@ -964,7 +1003,7 @@ def scan_stock(df, info, is_bear, min_vol, min_price, only_pat):
         dyn_stop = min(cc * 0.975, max(cc * STOP_M, st_val))
         sig_a = "🌊第3浪主升" if "🌊第3浪主升" in pstr else ("一陽穿三線" if "一陽穿三線" in pstr else ("ST翻綠爆量" if cond_a2 and not cond_a1 else "主升突破"))
         a = row(f"({sig_a})", f"量{vr:.1f}x/RSI{rsi:.0f}", f"{ft(cc * 0.995)}~{ft(cc * 1.01)}",
-                f"{lock}｜守ST({ft(st_val)})/5日({ft(m5)})", f"收盤破 {ft(dyn_stop)} ({(dyn_stop - cc) / cc * 100:.1f}%)",
+                f"目標{tgt_txt}｜{lock}｜守ST({ft(st_val)})/5日({ft(m5)})", f"收盤破 {ft(dyn_stop)} ({(dyn_stop - cc) / cc * 100:.1f}%)",
                 pbonus + vr * 10 + (20 if cond_a2 else 0))
 
     # 引擎 B：黃金分割＋季線共振（含波浪第4浪低接獨立入選，適度放寬）
@@ -980,7 +1019,7 @@ def scan_stock(df, info, is_bear, min_vol, min_price, only_pat):
             conf = hf is not None and abs(hf - m60) / m60 <= 0.03
             sig_b = "🌊第4浪低接" if cond_b_wave else ("🔥季線共振" if conf else "📐低接")
             b = row(sig_b, f"Fib{'618' if hf == f6 else '500'}/RSI{rsi:.0f}" if hf else f"第4浪/RSI{rsi:.0f}",
-                    f"{ft(base_p * 0.99)}~{ft(base_p * 1.005)}", f"觸月線({ft(m20)})落袋｜{lock}",
+                    f"{ft(base_p * 0.99)}~{ft(base_p * 1.005)}", f"{tgt_txt}｜{lock}",
                     f"收盤破 {ft(max(f7, cc * STOP_M))} ({STOP_TXT})", pbonus + (100 if conf else 0) + (55 - rsi))
 
     # 引擎 C：高勝率左側超跌低接（含波浪C浪止跌、島狀反轉獨立入選，放寬空頭限制）
@@ -994,7 +1033,7 @@ def scan_stock(df, info, is_bear, min_vol, min_price, only_pat):
         if ((n120 or n240 or nf7) and (rsi <= rsi_lim or b20 <= -(R["c_bias"] * 0.85)) and right_turn) or cond_c_wave:
             stag = "🌊C浪止跌" if "🌊C浪止跌" in pstr else ("島狀反轉" if "島狀反轉" in pstr else ("🧲年線" if n240 else ("🧲半年線" if n120 else "🧲Fib786")))
             c_ = row(stag, f"乖離{b20 * 100:.1f}%/RSI{rsi:.0f}", f"{ft(cc * 0.985)}~{ft(cc)}",
-                     f"觸月線({ft(m20)})落袋｜{lock}", f"收盤破 {ft(cc * STOP_M)} ({STOP_TXT})",
+                  f"{tgt_txt}｜{lock}", f"收盤破 {ft(cc * STOP_M)} ({STOP_TXT})",
                      pbonus * 2 + (45 - rsi))
     return a, b, c_
 
@@ -1448,11 +1487,11 @@ with t3:
                 next_res_txt = f"前高({ft(max(h20, cc * 1.065))})"
 
             has_trend_buy = any(any(kw in b for kw in ("突破", "主升", "翻綠", "穿三線", "旗型", "三角", "島狀", "吞噬", "止跌", "破底翻")) for b in bt)
-
+            tgt_p, tgt_txt, _, _, dyn_lock_txt = calc_dynamic_target(df, cc, m20, m60, is_etf)
             if cc >= m20 and st_dir == 1:
                 sup_b = max(m5, st_val) if max(m5, st_val) <= cc * 1.01 else m20
                 buy_rng = f"{ft(sup_b * 0.995)}~{ft(sup_b * 1.008)}"
-                sell_rng = f"過壓看 {next_res_txt} / 守ST({ft(st_val)})" if has_trend_buy else f"前高 {ft(max(h20, cc * 1.065))} / 守ST({ft(st_val)})"
+                sell_rng = f"過壓看 {next_res_txt} / 守ST({ft(st_val)})" if has_trend_buy else f"{tgt_txt} / 守ST({ft(st_val)})"
             else:
                 all_sups = [x for x in (f6, m60, f7, m120, m240, l60) if x is not None and not pd.isna(x) and x > 0]
                 below_sups = [x for x in all_sups if x <= cc * 1.002]
@@ -1469,11 +1508,9 @@ with t3:
                 if has_trend_buy:
                     sell_rng = f"壓力 {next_res_txt} / {LOCK_TXT}{ft(cc * LOCK_M)}"
                 elif cc < m20:
-                    sell_rng = f"觸月線({ft(m20)})落袋"
+                    sell_rng = f"{tgt_txt}｜{dyn_lock_txt}"
                 else:
-                    res_p = st_val if st_dir == -1 else h20
-                    sell_rng = f"壓力 {ft(res_p)} 落袋"
-
+                    sell_rng = f"{tgt_txt}｜{dyn_lock_txt}"
             rows.append({"股票": lbl, "現價": f"{'⚡' if c in live else ''}{ft(cc)} ({(cc - pc) / pc * 100:+.1f}%)",
                          "買點區間": buy_rng, "目標賣點": sell_rng, "訊號": pat})
             wcharts[lbl] = (df, lbl)
