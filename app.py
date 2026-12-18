@@ -1317,17 +1317,24 @@ if twii:
                 _li = float(_z)
                 _pi = float(_msg.get("y") or (_tw["close"] - _tw["diff"]))
                 _tw = {**_tw, "close": _li, "diff": _li - _pi, "pct": (_li - _pi) / max(_pi, 1e-6) * 100}
+            else:
+                raise ValueError("empty mis")
         except Exception:
             try:
-                _t1m = yf.download("^TWII", period="1d", interval="1m", progress=False)
-                if isinstance(_t1m.columns, pd.MultiIndex):
-                    _t1m.columns = _t1m.columns.get_level_values(0)
-                if not _t1m.dropna(subset=["Close"]).empty:
-                    _li = float(_t1m.dropna(subset=["Close"])["Close"].iloc[-1])
+                _e1m = yf.download("0050.TW", period="5d", interval="1m", progress=False)
+                if isinstance(_e1m.columns, pd.MultiIndex):
+                    _e1m.columns = _e1m.columns.get_level_values(0)
+                _e1m = _e1m.dropna(subset=["Close"])
+                if not _e1m.empty:
+                    _prev_d = _e1m[_e1m.index.date < _e1m.index[-1].date()]
+                    _e_prev = float(_prev_d["Close"].iloc[-1]) if not _prev_d.empty else float(_e1m["Open"].iloc[0])
+                    _e_pct = (float(_e1m["Close"].iloc[-1]) - _e_prev) / max(_e_prev, 1e-6)
                     _pi = _tw["close"] - _tw["diff"]
-                    _tw = {**_tw, "close": _li, "diff": _li - _pi, "pct": (_li - _pi) / max(_pi, 1e-6) * 100}
+                    _li = _pi * (1 + _e_pct)
+                    _tw = {**_tw, "close": _li, "diff": _li - _pi, "pct": _e_pct * 100}
             except Exception:
                 pass
+
         _ib = bool(_tw["close"] < _tw["ma60"])
         st.markdown("""<style>[data-testid="stMetricDelta"]{font-size:1.35rem !important;font-weight:700 !important;color:#334155 !important;background:#F1F5F9;padding:4px 10px;border-radius:6px;margin-top:4px;}[data-testid="stMetricDelta"] svg{display:none;}</style>""", unsafe_allow_html=True)
         c1, c2 = st.columns(2)
