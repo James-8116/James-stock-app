@@ -1269,9 +1269,10 @@ if twii:
 
         tw_wave_status = f"{wave_name} ({pos_pct:.0f}%)"
         tw_wave_sub = est_target
+    st.markdown("""<style>[data-testid="stMetricDelta"]{font-size:1.15rem !important;font-weight:700 !important;}</style>""", unsafe_allow_html=True)
     c1, c2 = st.columns(2)
-    c1.metric("🇹🇼 加權指數", f"{twii['close']:,.0f}", f"{twii['diff']:+,.0f} ({twii['pct']:+.2f}%)")
-    c2.metric("🌊 大盤波浪位階", tw_wave_status, tw_wave_sub, delta_color="inverse")
+    c1.metric("TW 加權指數", f"{twii['close']:,.0f}", f"{twii['diff']:+,.0f} ({twii['pct']:+.2f}%) ｜ {tw_wave_sub.replace('↑ ', '').replace('↓ ', '')}")
+    c2.metric("🌊 大盤波浪位階", tw_wave_status, f"季線：{twii['ma60']:,.0f}（乖離 {(twii['close']/twii['ma60']-1)*100:+.1f}%）", delta_color="inverse")
     _mkt_wave = f"{tw_wave_status}（{tw_wave_sub.replace('↑ ', '').replace('↓ ', '')}）"
     if is_bear:
         st.error(f"🚨 **空頭防守**：低於季線 ({twii['ma60']:,.0f})｜🌊 **{_mkt_wave}**｜持股 ≤ 30%，引擎 C 置頂、RSI ≤ {R['c_rsi_bear']}。")
