@@ -1269,7 +1269,7 @@ if twii:
 
         tw_wave_status = f"{wave_name} ({pos_pct:.0f}%)"
         tw_wave_sub = est_target
-    st.markdown("""<style>[data-testid="stMetricDelta"]{font-size:1.15rem !important;font-weight:700 !important;}</style>""", unsafe_allow_html=True)
+    st.markdown("""<style>[data-testid="stMetricDelta"]{font-size:1.35rem !important;font-weight:700 !important;color:#334155 !important;background:#F1F5F9;padding:4px 10px;border-radius:6px;margin-top:4px;}[data-testid="stMetricDelta"] svg{display:none;}</style>""", unsafe_allow_html=True)
     c1, c2 = st.columns(2)
     c1.metric("TW 加權指數", f"{twii['close']:,.0f}", f"{twii['diff']:+,.0f} ({twii['pct']:+.2f}%) ｜ {tw_wave_sub.replace('↑ ', '').replace('↓ ', '')}")
     c2.metric("🌊 大盤波浪位階", tw_wave_status, f"季線：{twii['ma60']:,.0f}（乖離 {(twii['close']/twii['ma60']-1)*100:+.1f}%）", delta_color="inverse")
