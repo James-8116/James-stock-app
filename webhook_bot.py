@@ -635,8 +635,14 @@ def analyze_single_stock_v6(stock_id, include_backtest=True, include_inst=True, 
     is_left_buy_ready = ((near_ma120 or near_ma240 or near_fib786) and (rsi <= R["c_rsi"] or ma20_bias <= -R["c_bias"] * 100)
                          and is_right_turn and long_term_ok and not sell_tags)
 
-    close_stop, be_trigger = curr_c * STOP_M, curr_c * BE_M
-    trail_5ma = max(ma5, curr_c * LOCK_M)
+    close_stop = curr_c * STOP_M
+    _tr = pd.concat([df["High"] - df["Low"], (df["High"] - df["Close"].shift()).abs(), (df["Low"] - df["Close"].shift()).abs()], axis=1).max(axis=1)
+    _atr_pct = float(_tr.rolling(14).mean().iloc[-1]) / max(curr_c, 1e-6) if len(df) >= 15 else 0.025
+    _dyn_trig = min(max(_atr_pct * 2.8, R["be_trigger"]), 0.15)
+    _dyn_lock = max(_dyn_trig * 0.4, R["be_lock"])
+    be_trigger = curr_c * (1 + _dyn_trig)
+    trail_5ma = max(ma5, curr_c * (1 + _dyn_lock))
+
 
     bt_label = ""
     if include_backtest:
@@ -671,11 +677,12 @@ def analyze_single_stock_v6(stock_id, include_backtest=True, include_inst=True, 
 
     has_trend_buy = any(any(kw in b for kw in ("突破", "主升", "翻綠", "穿三線", "旗型", "三角", "島狀", "吞噬", "止跌", "破底翻")) for b in buy_tags)
     if curr_c >= ma20 and has_trend_buy:
-        take_profit = f"過壓看 {next_res_txt}；或漲逾 {ft(be_trigger)} (+{BE_PCT}%) 守 5日線 ({ft(trail_5ma)})"
+        take_profit = f"過壓看 {next_res_txt}；或漲逾 {ft(be_trigger)} (+{_dyn_trig*100:.1f}%) 守 5日線 ({ft(trail_5ma)})"
     elif has_trend_buy:
-        take_profit = f"短壓 {next_res_txt} 分批落袋；或漲逾 {ft(be_trigger)} (+{BE_PCT}%) 守 5日線 ({ft(trail_5ma)})"
+        take_profit = f"短壓 {next_res_txt} 分批落袋；或漲逾 {ft(be_trigger)} (+{_dyn_trig*100:.1f}%) 守 5日線 ({ft(trail_5ma)})"
     else:
-        take_profit = f"觸月線 {ft(ma20)} 元落袋；或漲逾 {ft(be_trigger)} (+{BE_PCT}%) 守 5日線 ({ft(trail_5ma)})"
+        _rebound_tgt = next_res_txt if ma20 < curr_c * 1.04 else f"月線 {ft(ma20)} 元"
+        take_profit = f"反彈看 {_rebound_tgt} 落袋；或漲逾 {ft(be_trigger)} (+{_dyn_trig*100:.1f}%) 守 5日線 ({ft(trail_5ma)})"
 
     close_stop_txt = f"收盤價跌破 {ft(close_stop)} 元 (-{STOP_PCT}%) 停損"
 
