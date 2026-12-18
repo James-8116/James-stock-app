@@ -1310,14 +1310,14 @@ if twii:
         _tw = twii
         _tw_ts = (datetime.now(timezone.utc) + timedelta(hours=8)).strftime("%H:%M:%S")
         try:
-            _r = requests.get("https://twse.com.tw", headers={"User-Agent": "Mozilla/5.0"}, timeout=4, verify=False).json()
-            _rows = _r.get("data") or []
-            if _rows:
-                _li = float(str(_rows[-1][1]).replace(",", ""))
-                _pi = _tw["close"] - _tw["diff"]
+            _r = requests.get("https://cnyes.com", headers={"User-Agent": "Mozilla/5.0"}, timeout=4).json()
+            _q = (_r.get("data") or {}).get("quote") or {}
+            _li = float(_q.get("200009") or _q.get("6") or 0)
+            _pi = float(_q.get("200010") or _q.get("21") or (_tw["close"] - _tw["diff"]))
+            if _li > 1000:
                 _tw = {**_tw, "close": _li, "diff": _li - _pi, "pct": (_li - _pi) / max(_pi, 1e-6) * 100}
             else:
-                raise ValueError("empty mis")
+                raise ValueError("empty cnyes")
         except Exception:
             try:
                 _e1m = yf.download("0050.TW", period="5d", interval="1m", progress=False)
