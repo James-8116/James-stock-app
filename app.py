@@ -1308,20 +1308,30 @@ if twii:
     @st.fragment(run_every=30)
     def _render_live_twii():
         _tw = twii
+        _tw_ts = (datetime.now(timezone.utc) + timedelta(hours=8)).strftime("%H:%M:%S")
         try:
-            _t1m = yf.download("^TWII", period="1d", interval="1m", progress=False)
-            if isinstance(_t1m.columns, pd.MultiIndex):
-                _t1m.columns = _t1m.columns.get_level_values(0)
-            if not _t1m.dropna(subset=["Close"]).empty:
-                _li = float(_t1m.dropna(subset=["Close"])["Close"].iloc[-1])
-                _pi = _tw["close"] - _tw["diff"]
+            _r = requests.get("https://twse.com.tw", headers={"User-Agent": "Mozilla/5.0"}, timeout=4, verify=False).json()
+            _msg = (_r.get("msgArray") or [{}])[0]
+            _z = _msg.get("z") or _msg.get("y")
+            if _z and _z != "-":
+                _li = float(_z)
+                _pi = float(_msg.get("y") or (_tw["close"] - _tw["diff"]))
                 _tw = {**_tw, "close": _li, "diff": _li - _pi, "pct": (_li - _pi) / max(_pi, 1e-6) * 100}
         except Exception:
-            pass
+            try:
+                _t1m = yf.download("^TWII", period="1d", interval="1m", progress=False)
+                if isinstance(_t1m.columns, pd.MultiIndex):
+                    _t1m.columns = _t1m.columns.get_level_values(0)
+                if not _t1m.dropna(subset=["Close"]).empty:
+                    _li = float(_t1m.dropna(subset=["Close"])["Close"].iloc[-1])
+                    _pi = _tw["close"] - _tw["diff"]
+                    _tw = {**_tw, "close": _li, "diff": _li - _pi, "pct": (_li - _pi) / max(_pi, 1e-6) * 100}
+            except Exception:
+                pass
         _ib = bool(_tw["close"] < _tw["ma60"])
         st.markdown("""<style>[data-testid="stMetricDelta"]{font-size:1.35rem !important;font-weight:700 !important;color:#334155 !important;background:#F1F5F9;padding:4px 10px;border-radius:6px;margin-top:4px;}[data-testid="stMetricDelta"] svg{display:none;}</style>""", unsafe_allow_html=True)
         c1, c2 = st.columns(2)
-        c1.metric("TW 加權指數", f"{_tw['close']:,.0f}", f"{_tw['diff']:+,.0f} ({_tw['pct']:+.2f}%) ｜ {tw_wave_sub.replace('↑ ', '').replace('↓ ', '')}")
+        c1.metric(f"TW 加權指數（⚡ {_tw_ts}）", f"{_tw['close']:,.0f}", f"{_tw['diff']:+,.0f} ({_tw['pct']:+.2f}%) ｜ {tw_wave_sub.replace('↑ ', '').replace('↓ ', '')}")
         c2.metric("🌊 大盤波浪位階", tw_wave_status, f"季線：{_tw['ma60']:,.0f}（乖離 {(_tw['close']/_tw['ma60']-1)*100:+.1f}%）", delta_color="inverse")
         _mkt_wave = f"{tw_wave_status}（{tw_wave_sub.replace('↑ ', '').replace('↓ ', '')}）"
         if _ib:
