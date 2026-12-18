@@ -933,7 +933,32 @@ def get_live(codes):
                                            "date": f"{d[:4]}-{d[4:6]}-{d[6:8]}" if len(d) == 8 else None}
     except Exception:
         pass
-    return out, (datetime.now(timezone.utc) + timedelta(hours=8)).strftime("%H:%M:%S")
+    tw_now = datetime.now(timezone.utc) + timedelta(hours=8)
+    missing = [c for c in codes if str(c) not in out]
+    if missing:
+        try:
+            today_str = tw_now.strftime("%Y-%m-%d")
+            tickers = [f"{c}{sfx}" for c in missing for sfx in (".TW", ".TWO")]
+            yd = yf.download(tickers, period="1d", interval="1m", group_by="ticker", progress=False, threads=True)
+            for c in missing:
+                for sfx in (".TW", ".TWO"):
+                    tk = f"{c}{sfx}"
+                    sub = yd[tk] if isinstance(yd.columns, pd.MultiIndex) and tk in yd.columns.get_level_values(0) else (yd if len(tickers) == 1 else None)
+                    if sub is not None and not sub.dropna(subset=["Close"]).empty:
+                        sub = sub.dropna(subset=["Close"])
+                        out[str(c)] = {
+                            "price": float(sub["Close"].iloc[-1]),
+                            "yesterday": None,
+                            "open": float(sub["Open"].iloc[0]),
+                            "high": float(sub["High"].max()),
+                            "low": float(sub["Low"].min()),
+                            "volume": int(sub["Volume"].sum()),
+                            "date": today_str,
+                        }
+                        break
+        except Exception:
+            pass
+    return out, tw_now.strftime("%H:%M:%S")
 
 
 def volume_factor(day, now):
