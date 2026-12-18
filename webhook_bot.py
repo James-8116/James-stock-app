@@ -838,7 +838,7 @@ def build_stock_reply_card(s, in_watchlist=False):
             T(f"🏦 {inst_text}", color=inst_color, weight="bold"),
             T(big_text, color=big_color, weight="bold", margin="xs", wrap=True),
         T(f"📊 {s['bt_label']}", color="#1E3A8A", weight="bold", margin="xs", wrap=True),
-        T(f"🌊 大盤波浪：{s.get('mkt_wave') or (lambda d: ('多頭第 3 浪主升段' if float(d['Close'].iloc[-1]) >= float(d['Close'].rolling(60).mean().iloc[-1]) and float(d['Close'].iloc[-1]) > float(d['Close'].iloc[-20:-1].max()) else ('多頭回檔整理浪' if float(d['Close'].iloc[-1]) >= float(d['Close'].rolling(60).mean().iloc[-1]) else ('空頭 B 浪反彈（遇壓宜減碼）' if float(d['Close'].iloc[-1]) > float(d['Close'].iloc[-10:-1].min()) * 1.02 else '空頭 C 浪修正（嚴控水位）'))) if len(d) >= 60 else '資料計算中')(yf.download('^TWII', period='4mo', progress=False))}", color="#0369A1", weight="bold", margin="xs", wrap=True),
+        T(f"🌊 大盤波浪：{s.get('mkt_wave') or (lambda d: (lambda c: ('多頭第 3 浪主升段' if c[-1] >= c[-60:].mean() and c[-1] > c[-20:-1].max() else ('多頭回檔整理浪' if c[-1] >= c[-60:].mean() else ('空頭 B 浪反彈（遇壓宜減碼）' if c[-1] > c[-10:-1].min() * 1.02 else '空頭 C 浪修正（嚴控水位）'))) if len(c) >= 60 else '資料計算中')(np.asarray(d['Close'], dtype=float).ravel()))(yf.download('^TWII', period='4mo', progress=False))}", color="#0369A1", weight="bold", margin="xs", wrap=True),
         {"type": "separator", "margin": "md"},
             BOX([
                 T(s["action_summary"], "md", color="#0F172A", weight="bold", wrap=True),
