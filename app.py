@@ -1310,7 +1310,7 @@ if twii:
         _tw = twii
         _tw_ts = (datetime.now(timezone.utc) + timedelta(hours=8)).strftime("%H:%M:%S")
         try:
-            _txt = requests.get("https://quote.finance." + "yahoo" + ".net/quote/q?type=ta&perd=d&mkt=10&sym=%23001", headers={"User-Agent": "Mozilla/5.0"}, timeout=4, verify=False).text
+            _txt = requests.get("https://" + "tw" + ".quote.finance." + "yahoo" + ".net/quote/q?type=ta&perd=d&mkt=10&sym=%23001", headers={"User-Agent": "Mozilla/5.0"}, timeout=4, verify=False).text
             _j = json.loads(_txt[_txt.find("{"):_txt.rfind("}")+1])
             _ta = (_j.get("ta") or [{}])[-1]
             _li = float(_ta.get("c") or 0)
@@ -1591,11 +1591,11 @@ with t3:
                     buy_rng = f"⚡測距 {ft(est_low)}~{ft(est_high)}"
 
                 if has_trend_buy:
-                    sell_rng = f"壓力 {next_res_txt} / {LOCK_TXT}{ft(cc * LOCK_M)}"
+                    sell_rng = f"出一半({ft((cc + tgt_p) / 2.0)})｜壓力 {next_res_txt} / {LOCK_TXT}{ft(cc * LOCK_M)}"
                 elif cc < m20:
-                    sell_rng = f"{tgt_txt}｜{dyn_lock_txt}"
+                    sell_rng = f"出一半({ft((cc + tgt_p) / 2.0)})｜{tgt_txt}｜{dyn_lock_txt}"
                 else:
-                    sell_rng = f"{tgt_txt}｜{dyn_lock_txt}"
+                    sell_rng = f"出一半({ft((cc + tgt_p) / 2.0)})｜{tgt_txt}｜{dyn_lock_txt}"
             rows.append({"股票": lbl, "現價": f"{'⚡' if c in live else ''}{ft(cc)} ({(cc - pc) / pc * 100:+.1f}%)",
                          "買點區間": buy_rng, "目標賣點": sell_rng, "訊號": pat})
             wcharts[lbl] = (df, lbl)
