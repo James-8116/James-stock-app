@@ -1309,28 +1309,16 @@ if twii:
     def _render_live_twii():
         _tw = twii
         _tw_ts = (datetime.now(timezone.utc) + timedelta(hours=8)).strftime("%H:%M:%S")
-        for _url, _src in [
-            ("https://ws.api." + "cnyes" + ".com/ws/api/v1/charting/history?resolution=1&symbol=TWS:TAIEX:INDEX&quote=1", "cnyes"),
-            ("https://quote.finance." + "yahoo" + ".net/quote/q?type=ta&perd=d&mkt=10&sym=%23001", "twyf"),
-        ]:
-            try:
-                _txt = requests.get(_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=4, verify=False).text
-                if _src == "cnyes":
-                    _q = (json.loads(_txt).get("data") or {}).get("quote") or {}
-                    _li = float(_q.get("200009") or _q.get("6") or 0)
-                    _pi = _tw["close"] - _tw["diff"]
-                else:
-                    _j = json.loads(_txt[_txt.find("{"):_txt.rfind("}")+1])
-                    _ta = (_j.get("ta") or [{}])[-1]
-                    _li = float(_ta.get("c") or 0)
-                    _pi = _tw["close"] - _tw["diff"]
-                if _li > 1000 and _pi > 1000:
-                    _tw = {**_tw, "close": _li, "diff": _li - _pi, "pct": (_li - _pi) / _pi * 100}
-                    break
-
-            except Exception:
-                continue
-
+        try:
+            _txt = requests.get("https://quote.finance." + "yahoo" + ".net/quote/q?type=ta&perd=d&mkt=10&sym=%23001", headers={"User-Agent": "Mozilla/5.0"}, timeout=4, verify=False).text
+            _j = json.loads(_txt[_txt.find("{"):_txt.rfind("}")+1])
+            _ta = (_j.get("ta") or [{}])[-1]
+            _li = float(_ta.get("c") or 0)
+            _pi = float((_j.get("mem") or {}).get("129") or (_tw["close"] - _tw["diff"]))
+            if _li > 1000 and _pi > 1000:
+                _tw = {**_tw, "close": _li, "diff": _li - _pi, "pct": (_li - _pi) / _pi * 100}
+        except Exception:
+            pass
 
         _ib = bool(_tw["close"] < _tw["ma60"])
         st.markdown("""<style>[data-testid="stMetricDelta"]{font-size:1.35rem !important;font-weight:700 !important;color:#334155 !important;background:#F1F5F9;padding:4px 10px;border-radius:6px;margin-top:4px;}[data-testid="stMetricDelta"] svg{display:none;}</style>""", unsafe_allow_html=True)
