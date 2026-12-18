@@ -1311,11 +1311,10 @@ if twii:
         _tw_ts = (datetime.now(timezone.utc) + timedelta(hours=8)).strftime("%H:%M:%S")
         try:
             _r = requests.get("https://twse.com.tw", headers={"User-Agent": "Mozilla/5.0"}, timeout=4, verify=False).json()
-            _msg = (_r.get("msgArray") or [{}])[0]
-            _z = _msg.get("z") or _msg.get("y")
-            if _z and _z != "-":
-                _li = float(_z)
-                _pi = float(_msg.get("y") or (_tw["close"] - _tw["diff"]))
+            _rows = _r.get("data") or []
+            if _rows:
+                _li = float(str(_rows[-1][1]).replace(",", ""))
+                _pi = _tw["close"] - _tw["diff"]
                 _tw = {**_tw, "close": _li, "diff": _li - _pi, "pct": (_li - _pi) / max(_pi, 1e-6) * 100}
             else:
                 raise ValueError("empty mis")
