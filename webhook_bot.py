@@ -833,6 +833,8 @@ def build_stock_reply_card(s, in_watchlist=False):
               "sm", color="#FFD166", weight="bold", margin="xs"),
             T(f"🟢 低接：{low_str}  ｜  🔴 賣出：{high_str}",
               "sm", color="#FFFFFF", weight="bold", margin="xs", wrap=True),
+            T(f"🟡 出一半：{ft((float(''.join(c for c in str(low_str) if c in '0123456789.')) + float(''.join(c for c in str(high_str) if c in '0123456789.'))) / 2)}元（先落袋一半、餘抱目標）",
+              "sm", color="#FDE047", weight="bold", margin="xs", wrap=True),
         ], backgroundColor=header_bg, paddingAll="16px"),
         "body": BOX([
             T(f"🏦 {inst_text}", color=inst_color, weight="bold"),
