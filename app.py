@@ -1573,10 +1573,29 @@ with t3:
 
             has_trend_buy = any(any(kw in b for kw in ("突破", "主升", "翻綠", "穿三線", "旗型", "三角", "島狀", "吞噬", "止跌", "破底翻")) for b in bt)
             tgt_p, tgt_txt, _, _, dyn_lock_txt = calc_dynamic_target(df, cc, m20, m60, is_etf)
+            _h60, _l60 = float(df["High"].tail(60).max()), float(df["Low"].tail(60).min())
+            _h20 = float(df["High"].tail(20).max())
+            _fib236 = _l60 + (_h60 - _l60) * 0.236
+            _fib382 = _l60 + (_h60 - _l60) * 0.382
+            _res_cands = [
+                ("月線", m20),
+                ("ST壓", st_val if st_dir == -1 else None),
+                ("季線", m60),
+                ("Fib0.236", _fib236),
+                ("前高", _h20),
+                ("Fib0.382", _fib382),
+            ]
+            _valid_half = [(nm, val) for nm, val in _res_cands if val is not None and not pd.isna(val) and cc * 1.02 <= val < tgt_p * 0.985]
+            if _valid_half:
+                _h_nm, _h_val = min(_valid_half, key=lambda x: x[1])
+                half_lbl = f"出一半:{_h_nm}{ft(_h_val)}"
+            else:
+                half_lbl = f"出一半:中點{ft((cc + tgt_p) / 2.0)}"
+
             if cc >= m20 and st_dir == 1:
                 sup_b = max(m5, st_val) if max(m5, st_val) <= cc * 1.01 else m20
                 buy_rng = f"{ft(sup_b * 0.995)}~{ft(sup_b * 1.008)}"
-                sell_rng = f"過壓看 {next_res_txt} / 守ST({ft(st_val)})" if has_trend_buy else f"{tgt_txt} / 守ST({ft(st_val)})"
+                sell_rng = f"{half_lbl}｜過壓看 {next_res_txt} / 守ST({ft(st_val)})" if has_trend_buy else f"{half_lbl}｜{tgt_txt} / 守ST({ft(st_val)})"
             else:
                 all_sups = [x for x in (f6, m60, f7, m120, m240, l60) if x is not None and not pd.isna(x) and x > 0]
                 below_sups = [x for x in all_sups if x <= cc * 1.002]
@@ -1591,11 +1610,11 @@ with t3:
                     buy_rng = f"⚡測距 {ft(est_low)}~{ft(est_high)}"
 
                 if has_trend_buy:
-                    sell_rng = f"出一半({ft((cc + tgt_p) / 2.0)})｜壓力 {next_res_txt} / {LOCK_TXT}{ft(cc * LOCK_M)}"
+                    sell_rng = f"{half_lbl}｜壓力 {next_res_txt} / {LOCK_TXT}{ft(cc * LOCK_M)}"
                 elif cc < m20:
-                    sell_rng = f"出一半({ft((cc + tgt_p) / 2.0)})｜{tgt_txt}｜{dyn_lock_txt}"
+                    sell_rng = f"{half_lbl}｜{tgt_txt}｜{dyn_lock_txt}"
                 else:
-                    sell_rng = f"出一半({ft((cc + tgt_p) / 2.0)})｜{tgt_txt}｜{dyn_lock_txt}"
+                    sell_rng = f"{half_lbl}｜{tgt_txt}｜{dyn_lock_txt}"
             rows.append({"股票": lbl, "現價": f"{'⚡' if c in live else ''}{ft(cc)} ({(cc - pc) / pc * 100:+.1f}%)",
                          "買點區間": buy_rng, "目標賣點": sell_rng, "訊號": pat})
             wcharts[lbl] = (df, lbl)
