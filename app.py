@@ -222,6 +222,34 @@ def calc_dynamic_target(df, cc, m20, m60, is_etf=False):
         tgt_nm = "波浪1.618x" if (wave_tgt and wave_tgt >= min_tgt) else "波段測距"
         return tgt_p, f"{tgt_nm}({ft(tgt_p)})", dyn_trig, dyn_lock, lock_txt
 
+def detect_market_wave(twii_df):
+    """利用 ZigZag 轉折與季線位階，判讀加權指數當下波浪位階"""
+    if twii_df is None or len(twii_df) < 60:
+        return "波浪資料計算中"
+    cl = twii_df["Close"]
+    cc, m60 = float(cl.iloc[-1]), float(cl.rolling(60).mean().iloc[-1])
+    pivots, _, _, _ = _zigzag(twii_df.iloc[-120:], 0.035)
+    if len(pivots) < 3:
+        return "多頭趨勢延伸" if cc >= m60 else "空頭修正波段"
+
+    last_type, _, last_p = pivots[-1]
+    prev_type, _, prev_p = pivots[-2]
+    p3_type, _, p3_p = pivots[-3]
+
+    if cc >= m60:  # 多頭位階：判讀 1~5 浪
+        if last_type == "L":
+            if len(pivots) >= 5 and last_p > p3_p and p3_p > pivots[-5][2]:
+                return "多頭第 5 浪末升段（留意高檔背離）"
+            return "多頭第 3 浪主升段（順勢偏多）" if last_p > p3_p else "多頭第 1 浪起漲測底"
+        else:
+            return "多頭第 4 浪回檔整理" if (len(pivots) >= 4 and prev_p > pivots[-4][2]) else "多頭第 2 浪回測支撐"
+    else:  # 空頭位階（季線之下）：判讀 A-B-C 修正浪
+        if last_type == "L":
+            return "空頭 B 浪反彈（反彈遇壓宜減碼）"
+        else:
+            return "空頭 C 浪主跌段（嚴控持股水位）" if last_p < p3_p else "空頭 A 浪初跌段"
+
+
 
 def calc_supertrend(df, period=10, multiplier=3.0):
     """SuperTrend：回傳 (指標線, 方向)；方向 1=多頭（線在下方）、-1=空頭"""
@@ -1244,10 +1272,12 @@ if twii:
     c1, c2 = st.columns(2)
     c1.metric("🇹🇼 加權指數", f"{twii['close']:,.0f}", f"{twii['diff']:+,.0f} ({twii['pct']:+.2f}%)")
     c2.metric("🌊 大盤波浪位階", tw_wave_status, tw_wave_sub, delta_color="inverse")
+    _tw_df = twii.get("df") if isinstance(twii, dict) and isinstance(twii.get("df"), pd.DataFrame) else dl_single("^TWII")
+    _mkt_wave = detect_market_wave(_tw_df)
     if is_bear:
-        st.error(f"🚨 **空頭防守**：低於季線（{twii['ma60']:,.0f}），持股 ≤ 30%，引擎 C 置頂、RSI ≤ {R['c_rsi_bear']}。")
+        st.error(f"🚨 **空頭防守**：低於季線 ({twii['ma60']:,.0f})｜🌊 **{_mkt_wave}**｜持股 ≤ 30%，引擎 C 置頂、RSI ≤ {R['c_rsi_bear']}。")
     else:
-        st.success(f"🟢 **多頭順風**：站上季線（{twii['ma60']:,.0f}），ST(10,3)＋保本（+{BE_PCT}% 鎖 +{LOCK_PCT}%）。")
+        st.success(f"🟢 **多頭順風**：站上季線 ({twii['ma60']:,.0f})｜🌊 **{_mkt_wave}**｜ST(10,3)＋ATR 動態鎖利。")
 
 t3, t1, t2 = st.tabs(["🔔 自選股", "🚀 選股", "📊 回測"])
 # ---------- 分頁 1：三引擎全天候選股 ----------
