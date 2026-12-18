@@ -1305,15 +1305,32 @@ if twii:
 
         tw_wave_status = f"{wave_name} ({pos_pct:.0f}%)"
         tw_wave_sub = est_target
-    st.markdown("""<style>[data-testid="stMetricDelta"]{font-size:1.35rem !important;font-weight:700 !important;color:#334155 !important;background:#F1F5F9;padding:4px 10px;border-radius:6px;margin-top:4px;}[data-testid="stMetricDelta"] svg{display:none;}</style>""", unsafe_allow_html=True)
-    c1, c2 = st.columns(2)
-    c1.metric("TW 加權指數", f"{twii['close']:,.0f}", f"{twii['diff']:+,.0f} ({twii['pct']:+.2f}%) ｜ {tw_wave_sub.replace('↑ ', '').replace('↓ ', '')}")
-    c2.metric("🌊 大盤波浪位階", tw_wave_status, f"季線：{twii['ma60']:,.0f}（乖離 {(twii['close']/twii['ma60']-1)*100:+.1f}%）", delta_color="inverse")
-    _mkt_wave = f"{tw_wave_status}（{tw_wave_sub.replace('↑ ', '').replace('↓ ', '')}）"
-    if is_bear:
-        st.error(f"🚨 **空頭防守**：低於季線 ({twii['ma60']:,.0f})｜🌊 **{_mkt_wave}**｜持股 ≤ 30%，引擎 C 置頂、RSI ≤ {R['c_rsi_bear']}。")
-    else:
-        st.success(f"🟢 **多頭順風**：站上季線 ({twii['ma60']:,.0f})｜🌊 **{_mkt_wave}**｜ST(10,3)＋ATR 動態鎖利。")
+    @st.fragment(run_every=30)
+    def _render_live_twii():
+        _tw = twii
+        try:
+            _t1m = yf.download("^TWII", period="1d", interval="1m", progress=False)
+            if isinstance(_t1m.columns, pd.MultiIndex):
+                _t1m.columns = _t1m.columns.get_level_values(0)
+            if not _t1m.dropna(subset=["Close"]).empty:
+                _li = float(_t1m.dropna(subset=["Close"])["Close"].iloc[-1])
+                _pi = _tw["close"] - _tw["diff"]
+                _tw = {**_tw, "close": _li, "diff": _li - _pi, "pct": (_li - _pi) / max(_pi, 1e-6) * 100}
+        except Exception:
+            pass
+        _ib = bool(_tw["close"] < _tw["ma60"])
+        st.markdown("""<style>[data-testid="stMetricDelta"]{font-size:1.35rem !important;font-weight:700 !important;color:#334155 !important;background:#F1F5F9;padding:4px 10px;border-radius:6px;margin-top:4px;}[data-testid="stMetricDelta"] svg{display:none;}</style>""", unsafe_allow_html=True)
+        c1, c2 = st.columns(2)
+        c1.metric("TW 加權指數", f"{_tw['close']:,.0f}", f"{_tw['diff']:+,.0f} ({_tw['pct']:+.2f}%) ｜ {tw_wave_sub.replace('↑ ', '').replace('↓ ', '')}")
+        c2.metric("🌊 大盤波浪位階", tw_wave_status, f"季線：{_tw['ma60']:,.0f}（乖離 {(_tw['close']/_tw['ma60']-1)*100:+.1f}%）", delta_color="inverse")
+        _mkt_wave = f"{tw_wave_status}（{tw_wave_sub.replace('↑ ', '').replace('↓ ', '')}）"
+        if _ib:
+            st.error(f"🚨 **空頭防守**：低於季線 ({_tw['ma60']:,.0f})｜🌊 **{_mkt_wave}**｜持股 ≤ 30%，引擎 C 置頂、RSI ≤ {R['c_rsi_bear']}。")
+        else:
+            st.success(f"🟢 **多頭順風**：站上季線 ({_tw['ma60']:,.0f})｜🌊 **{_mkt_wave}**｜ST(10,3)＋ATR 動態鎖利。")
+
+    _render_live_twii()
+
 
 t3, t1, t2 = st.tabs(["🔔 自選股", "🚀 選股", "📊 回測"])
 # ---------- 分頁 1：三引擎全天候選股 ----------
