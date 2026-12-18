@@ -1585,13 +1585,15 @@ with t3:
                 ("前高", _h20),
                 ("Fib0.382", _fib382),
             ]
-            _valid_half = [(nm, val) for nm, val in _res_cands if val is not None and not pd.isna(val) and cc * 1.025 <= val <= tgt_p * 0.96]
+            _valid_half = [(nm, val) for nm, val in _res_cands if val is not None and not pd.isna(val) and cc * 1.02 <= val <= tgt_p * 0.97]
             if _valid_half:
                 _h_nm, _h_val = min(_valid_half, key=lambda x: x[1])
                 half_lbl = f"出一半 {ft(_h_val)}({_h_nm})｜"
+            elif tgt_p >= cc * 1.045:
+                half_lbl = f"出一半 {ft((cc + tgt_p) / 2.0)}(中點)｜"
             else:
                 half_lbl = ""
-
+                
             if cc >= m20 and st_dir == 1:
                 sup_b = max(m5, st_val) if max(m5, st_val) <= cc * 1.01 else m20
                 buy_rng = f"{ft(sup_b * 0.995)}~{ft(sup_b * 1.008)}"
