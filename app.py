@@ -18,6 +18,10 @@ div[data-testid="stMetric"]{background:rgba(128,128,128,.10);border:1px solid rg
 @media (max-width:640px){
 .block-container{padding-left:1rem;padding-right:1rem}
 .et{font-size:1rem}
+h1{font-size:1.7rem !important;line-height:1.25 !important}
+div[data-testid="stMetric"]{padding:10px 12px}
+div[data-testid="stMetricValue"]{font-size:1.35rem !important}
+div[data-testid="stMetricLabel"] *,div[data-testid="stMetricValue"] *,div[data-testid="stMetricDelta"] *{white-space:normal !important;overflow:visible !important;text-overflow:clip !important}
 div[data-testid="stHorizontalBlock"]:has(div[data-testid="stMetric"]){flex-direction:row !important;flex-wrap:wrap !important;gap:.5rem !important}
 div[data-testid="stHorizontalBlock"]:has(div[data-testid="stMetric"]) > div{flex:1 1 calc(50% - .5rem) !important;min-width:calc(50% - .5rem) !important}
 }
@@ -1520,7 +1524,3 @@ with t3:
             render_chart(*wcharts[target_lbl])
 
     render_watchlist_live()
-
-
-
-
