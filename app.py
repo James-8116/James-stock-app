@@ -182,73 +182,6 @@ def _true_range(df):
 
 def calc_atr(df, p=14):
     return _true_range(df).rolling(p).mean()
-def calc_dynamic_target(df, cc, m20, m60, is_etf=False):
-    """依據波浪轉折、黃金分割與 ATR 波動率，動態計算(目標停利價, 目標說明, 動態觸發%, 動態鎖利%, 鎖利文字)"""
-    ft = lambda v: fmt_tick(v, is_etf)
-    hi, lo = df["High"], df["Low"]
-    h60, l60 = float(hi.iloc[-60:].max()), float(lo.iloc[-60:].min())
-    sw = max(h60 - l60, 1e-6)
-
-    # 1. 依 ATR 波動率動態調整保本鎖利門檻（限制在 6.5% ~ 15.0%，鎖利隨之放大為觸發幅度的 40%）
-    atr_v = float(calc_atr(df, 14).iloc[-1]) if len(df) >= 15 else cc * 0.025
-    atr_pct = (atr_v / max(cc, 1e-6)) if not pd.isna(atr_v) else 0.025
-    dyn_trig = min(max(atr_pct * 2.8, R["be_trigger"]), 0.15)
-    dyn_lock = max(dyn_trig * 0.4, R["be_lock"])
-    lock_txt = f"漲{dyn_trig * 100:.1f}%鎖利{ft(cc * (1 + dyn_lock))}"
-
-    # 2. 抓取 ZigZag 波浪主升滿足點（第 1 浪幅度的 1.618 倍）
-    zz = min(max(atr_pct * 3.2, 0.04), 0.14)
-    pivots, _, _, _ = _zigzag(df.iloc[-min(len(df), R["wave_short_days"]):], zz)
-    wave_tgt = None
-    if len(pivots) >= 3 and pivots[-3][0] == "L" and pivots[-2][0] == "H" and pivots[-1][0] == "L":
-        w1 = pivots[-2][2] - pivots[-3][2]
-        if w1 > 0 and pivots[-1][2] > pivots[-3][2]:
-            wave_tgt = pivots[-1][2] + w1 * 1.618
-
-    # 3. 依位階決定主要停利目標（確保目標價高於現價 4% 以上，修正月線低於現價的矛盾）
-    min_tgt = cc * 1.04
-    if cc < m60:
-        cands = [
-            (m20, "月線"), (m60, "季線"),
-            (l60 + sw * 0.382, "Fib0.382"), (l60 + sw * 0.500, "Fib0.5"), (l60 + sw * 0.618, "Fib0.618")
-        ]
-        valid = [(p, nm) for p, nm in cands if p >= min_tgt]
-        tgt_p, tgt_nm = min(valid, key=lambda x: x[0]) if valid else (cc * (1 + dyn_trig), "波幅測距")
-        return tgt_p, f"反彈{tgt_nm}({ft(tgt_p)})落袋", dyn_trig, dyn_lock, lock_txt
-    else:
-        fib_ext = h60 + sw * 0.272
-        atr_tgt = cc + atr_v * 4.5
-        tgt_p = wave_tgt if (wave_tgt and wave_tgt >= min_tgt) else max(fib_ext, atr_tgt, min_tgt)
-        tgt_nm = "波浪1.618x" if (wave_tgt and wave_tgt >= min_tgt) else "波段測距"
-        return tgt_p, f"{tgt_nm}({ft(tgt_p)})", dyn_trig, dyn_lock, lock_txt
-
-def detect_market_wave(twii_df):
-    """利用 ZigZag 轉折與季線位階，判讀加權指數當下波浪位階"""
-    if twii_df is None or len(twii_df) < 60:
-        return "波浪資料計算中"
-    cl = twii_df["Close"]
-    cc, m60 = float(cl.iloc[-1]), float(cl.rolling(60).mean().iloc[-1])
-    pivots, _, _, _ = _zigzag(twii_df.iloc[-120:], 0.035)
-    if len(pivots) < 3:
-        return "多頭趨勢延伸" if cc >= m60 else "空頭修正波段"
-
-    last_type, _, last_p = pivots[-1]
-    prev_type, _, prev_p = pivots[-2]
-    p3_type, _, p3_p = pivots[-3]
-
-    if cc >= m60:  # 多頭位階：判讀 1~5 浪
-        if last_type == "L":
-            if len(pivots) >= 5 and last_p > p3_p and p3_p > pivots[-5][2]:
-                return "多頭第 5 浪末升段（留意高檔背離）"
-            return "多頭第 3 浪主升段（順勢偏多）" if last_p > p3_p else "多頭第 1 浪起漲測底"
-        else:
-            return "多頭第 4 浪回檔整理" if (len(pivots) >= 4 and prev_p > pivots[-4][2]) else "多頭第 2 浪回測支撐"
-    else:  # 空頭位階（季線之下）：判讀 A-B-C 修正浪
-        if last_type == "L":
-            return "空頭 B 浪反彈（反彈遇壓宜減碼）"
-        else:
-            return "空頭 C 浪主跌段（嚴控持股水位）" if last_p < p3_p else "空頭 A 浪初跌段"
-
 
 
 def calc_supertrend(df, period=10, multiplier=3.0):
@@ -524,12 +457,16 @@ def detect_sell(df, rsi=None):
 
 # ================= K 線圖 =================
 def render_chart(df, title):
-    days = st.radio("🗓️ K 線天數：", (30, 60, 120, 180), index=1, horizontal=True, format_func=lambda x: f"近 {x} 日", key=f"cd_{title}")
-    init_lb = min(days, len(df))
-    lb = min(250, len(df))
+    days = st.radio("📅 K 線天數：", (30, 60, 120, 180), index=1, horizontal=True, format_func=lambda x: f"近 {x} 日", key=f"cd_{title}")
+    try:  # 自動偵測手機瀏覽器（Streamlit 1.37+ 才有 st.context；失敗就預設桌機版面）
+        _mobile = any(k in str(st.context.headers.get("User-Agent", "")) for k in ("Mobile", "Android", "iPhone", "iPad"))
+    except Exception:
+        _mobile = False
+    compact = st.toggle("📱 手機精簡圖面（不佔右側欄、標籤改點選顯示）", value=_mobile, key=f"cpt_{title}")
+    lb = min(days, len(df))
     sub = df.iloc[-lb:]
-    ds = [d.strftime("%Y/%m/%d") if d.year != df.index[-1].year else d.strftime("%m/%d") for d in sub.index]
-    hw, lw = float(sub["High"].iloc[-init_lb:].max()), float(sub["Low"].iloc[-init_lb:].min())
+    ds = [d.strftime("%m/%d") for d in sub.index]
+    hw, lw = float(sub["High"].max()), float(sub["Low"].min())
 
     fig = go.Figure([go.Candlestick(
         x=ds, open=sub["Open"], high=sub["High"], low=sub["Low"], close=sub["Close"],
@@ -581,25 +518,9 @@ def render_chart(df, title):
                 holding = False
 
     if bx:
-        fig.add_trace(go.Scatter(x=bx, y=by, mode="markers", name="買點", text=bt, hoverinfo="x+text", marker=dict(symbol="triangle-up", size=10, color="#EF4444")))
-        for k, (x_v, y_v, txt_v) in enumerate(zip(bx, by, bt)):
-            fig.add_annotation(
-                x=x_v, y=y_v, text=f"<b>{txt_v}</b>",
-                showarrow=True, arrowhead=0, arrowwidth=1, arrowcolor="rgba(220,38,38,0.4)",
-                ax=0, ay=16 + (k % 2) * 18,
-                font=dict(color="#DC2626", size=10),
-                bgcolor="rgba(254,242,242,0.92)", bordercolor="rgba(220,38,38,0.3)", borderwidth=1, borderpad=2
-            )
+        fig.add_trace(go.Scatter(x=bx, y=by, mode="markers" if compact else "markers+text", name="買點", **({"hovertext": bt, "hoverinfo": "text"} if compact else {"text": bt, "textposition": "bottom center", "textfont": dict(color="#DC2626", size=10)}), marker=dict(symbol="triangle-up", size=10, color="#EF4444")))
     if sx:
-        fig.add_trace(go.Scatter(x=sx, y=sy, mode="markers", name="賣點", text=stxt, hoverinfo="x+text", marker=dict(symbol="triangle-down", size=10, color="#16A34A")))
-        for k, (x_v, y_v, txt_v) in enumerate(zip(sx, sy, stxt)):
-            fig.add_annotation(
-                x=x_v, y=y_v, text=f"<b>{txt_v}</b>",
-                showarrow=True, arrowhead=0, arrowwidth=1, arrowcolor="rgba(21,128,61,0.4)",
-                ax=0, ay=-(16 + (k % 2) * 18),
-                font=dict(color="#15803D", size=10),
-                bgcolor="rgba(240,253,244,0.92)", bordercolor="rgba(21,128,61,0.3)", borderwidth=1, borderpad=2
-            )
+        fig.add_trace(go.Scatter(x=sx, y=sy, mode="markers" if compact else "markers+text", name="賣點", **({"hovertext": stxt, "hoverinfo": "text"} if compact else {"text": stxt, "textposition": "top center", "textfont": dict(color="#15803D", size=10)}), marker=dict(symbol="triangle-down", size=10, color="#16A34A")))
 
     # 🌊 自適應多時間尺度波浪理論（永遠保留中短與大浪圖例，以波浪轉折算買賣點）
     w_scales = st.session_state.get("wave_cfg") or (
@@ -638,10 +559,10 @@ def render_chart(df, title):
             fig.add_trace(go.Scatter(
                 x=[x[0] for x in vis_piv],
                 y=[x[1] for x in vis_piv],
-                mode="lines+markers+text",
-                text=[x[3] for x in vis_piv],
-                textposition=["top center" if x[2] == "H" else "bottom center" for x in vis_piv],
-                textfont=dict(size=9, color=w_color),
+                mode="lines+markers" if compact else "lines+markers+text",
+                **({} if compact else {"text": [x[3] for x in vis_piv],
+                                       "textposition": ["top center" if x[2] == "H" else "bottom center" for x in vis_piv],
+                                       "textfont": dict(size=9, color=w_color)}),
                 line=dict(color=w_color, width=1.6, dash="dot"),
                 marker=dict(size=5, color=w_color),
                 name=f"🌊{lvl_tag}浪",
@@ -656,9 +577,13 @@ def render_chart(df, title):
         (0.618, "#DB2777", "強壓0.618" if wave_is_down else "黃金0.618", 0),
         (0.786, "#475569", "極限0.786" if wave_is_down else "防守0.786", -10),
     ]
+    fib_cap = []
     for r, col, nm, y_nudge in lvl_specs:
         v = fib_hi - fib_sw * r
         fig.add_hline(y=v, line_dash="dash", line_color=col, line_width=1.1, opacity=0.8)
+        fib_cap.append((nm, ft_c(v)))
+        if compact:
+            continue
         fig.add_annotation(
             xref="paper", x=1.008, xanchor="left",
             yref="y", y=v, yanchor="middle", yshift=y_nudge,
@@ -672,16 +597,28 @@ def render_chart(df, title):
     latest_st, latest_dir = float(st_line_full.iloc[-1]), int(st_dir_full.iloc[-1])
     st_badge = f"🟢 ST多頭支撐: {ft_c(latest_st)} ｜ 波浪基準: {fib_tag}浪" if latest_dir == 1 else f"🔴 ST空頭壓力: {ft_c(latest_st)} ｜ 波浪基準: {fib_tag}浪"
 
-    fig.update_layout(
-        title=dict(text=f"📈 {title}<br><sup>{st_badge}</sup>", font=dict(size=15), y=0.98, x=0),
-        dragmode="pan",
-        xaxis_rangeslider_visible=False,
-        height=560,
-        margin=dict(l=40, r=90, t=95, b=35),
-        legend=dict(orientation="h", y=1.02, x=0, yanchor="bottom", font=dict(size=11)),
-        xaxis=dict(type="category", range=[max(0, lb - init_lb) - 0.5, lb - 0.5], nticks=14, tickangle=0, showgrid=True, gridcolor="rgba(128,128,128,0.12)"),
-        yaxis=dict(fixedrange=False, range=[lw * 0.96, hw * 1.04], showgrid=True, gridcolor="rgba(128,128,128,0.15)"),
-    )
+    if compact:  # 手機：不留右側標籤欄、圖例移到圖下方、標題只留一行，價位與 ST 狀態改放圖下方文字
+        fig.update_layout(
+            title=dict(text=f"📈 {title}", font=dict(size=13), y=0.98, x=0),
+            dragmode="pan",
+            xaxis_rangeslider_visible=False,
+            height=430,
+            margin=dict(l=38, r=8, t=34, b=95),
+            legend=dict(orientation="h", y=-0.1, x=0, yanchor="top", font=dict(size=10)),
+            xaxis=dict(type="category", nticks=5, tickfont=dict(size=9), showgrid=True, gridcolor="rgba(128,128,128,0.12)"),
+            yaxis=dict(fixedrange=True, tickfont=dict(size=9), showgrid=True, gridcolor="rgba(128,128,128,0.15)"),
+        )
+    else:
+        fig.update_layout(
+            title=dict(text=f"📈 {title}<br><sup>{st_badge}</sup>", font=dict(size=15), y=0.98, x=0),
+            dragmode="pan",
+            xaxis_rangeslider_visible=False,
+            height=560,
+            margin=dict(l=45, r=118, t=95, b=30),  # 右側留出 118px 專屬價格標籤區，完全不與 K 線重疊
+            legend=dict(orientation="h", y=1.02, x=0, yanchor="bottom", font=dict(size=11)),
+            xaxis=dict(type="category", nticks=10, showgrid=True, gridcolor="rgba(128,128,128,0.12)"),
+            yaxis=dict(fixedrange=True, showgrid=True, gridcolor="rgba(128,128,128,0.15)"),
+        )
     st.plotly_chart(
         fig,
         use_container_width=True,
@@ -691,6 +628,10 @@ def render_chart(df, title):
             "displaylogo": False,
         },
     )
+    if compact:
+        _cols = [":violet", ":red", ":gray"]
+        st.caption(st_badge)
+        st.caption(" ｜ ".join(f"{c}[{nm} **{v}**]" for c, (nm, v) in zip(_cols, fib_cap)) + "　（買賣點、波浪細節：點圖上的符號）")
     # 🏦 在 K 線圖下方自動顯示「主力與大戶籌碼面板」
     import re
     sid_match = re.search(r"(\d{4})", str(title))
@@ -704,7 +645,7 @@ def render_chart(df, title):
                 <div>
                   <div style="font-size:1.15rem;font-weight:700;">🏦 主力與大戶籌碼追蹤</div>
                   <div style="font-size:1.0rem;font-weight:700;color:{chip['color']};margin-top:4px;">{chip['verdict']}</div>
-                  <div style="font-size:0.8rem;opacity:0.7;margin-top:2px;">籌碼最新統計日：{chip['hold_date'] or '近20日'}</div>
+                  <div style="font-size:0.8rem;opacity:0.7;margin-top:2px;">集保最新統計日：{chip['hold_date'] or '近4週'}</div>
                 </div>
                 <div style="min-width:220px;flex:0 1 280px;">
                   <div style="font-weight:700;color:{chip['color']};margin-bottom:4px;">籌碼多空指標：{chip['score']:+.2f}</div>
@@ -817,6 +758,7 @@ def dl_market(tickers):
 
 
 @st.cache_data(ttl=300)
+@st.cache_data(ttl=300)
 def dl_single(code):
     df = yf.download(f"{code}.TW", period="2y", progress=False, auto_adjust=True)
     if df.empty:
@@ -843,7 +785,7 @@ def inst_5d(sid, token):
 
 @st.cache_data(ttl=1800)
 def analyze_chips_detail(sid, token):
-    """抓取 FinMind 免費開放的三大法人(外資/投信/自營)與融資餘額，判斷主力有沒有跑掉"""
+    """抓取 FinMind 集保大戶分級與近20日三大法人動向，判斷主力有沒有跑掉"""
     if not token or not str(sid).isdigit() or str(sid).startswith("00"):
         return None
     try:
@@ -851,60 +793,56 @@ def analyze_chips_detail(sid, token):
         r_inst = requests.get(FINMIND_URL, timeout=7, params={
             "dataset": "TaiwanStockInstitutionalInvestorsBuySell", "data_id": sid, "start_date": start_d, "token": token
         }).json()
-        r_margin = requests.get(FINMIND_URL, timeout=7, params={
-            "dataset": "TaiwanStockMarginPurchaseShortSale", "data_id": sid, "start_date": start_d, "token": token
+        r_hold = requests.get(FINMIND_URL, timeout=7, params={
+            "dataset": "TaiwanStockHoldingSharesPer", "data_id": sid, "start_date": start_d, "token": token
         }).json()
 
-        inst_5, inst_10, inst_20, f_5, t_5, d_5, last_date = 0, 0, 0, 0, 0, 0, ""
-        streak = 0
+        inst_5, inst_20, f_5, t_5 = 0, 0, 0, 0
         if r_inst.get("msg") == "success" and r_inst.get("data"):
             df_i = pd.DataFrame(r_inst["data"])
             df_i["net"] = (df_i["buy"] - df_i["sell"]) / 1000.0
             dates_i = sorted(df_i["date"].unique())
-            if dates_i:
-                last_date = dates_i[-1]
-            d5, d10, d20 = set(dates_i[-5:]), set(dates_i[-10:]), set(dates_i[-20:])
+            d5, d20 = set(dates_i[-5:]), set(dates_i[-20:])
             inst_5 = int(round(df_i[df_i["date"].isin(d5)]["net"].sum()))
-            inst_10 = int(round(df_i[df_i["date"].isin(d10)]["net"].sum()))
             inst_20 = int(round(df_i[df_i["date"].isin(d20)]["net"].sum()))
             f_5 = int(round(df_i[df_i["date"].isin(d5) & df_i["name"].str.contains("Foreign", na=False)]["net"].sum()))
             t_5 = int(round(df_i[df_i["date"].isin(d5) & df_i["name"].str.contains("Investment_Trust", na=False)]["net"].sum()))
-            d_5 = int(round(df_i[df_i["date"].isin(d5) & df_i["name"].str.contains("Dealer", na=False)]["net"].sum()))
-            daily_net = df_i.groupby("date")["net"].sum().reindex(dates_i).fillna(0).tolist()
-            for v in reversed(daily_net):
-                if v > 0 and streak >= 0:
-                    streak += 1
-                elif v < 0 and streak <= 0:
-                    streak -= 1
-                else:
-                    break
 
-        m_diff5, m_bal = 0, 0
-        if r_margin.get("msg") == "success" and r_margin.get("data"):
-            df_m = pd.DataFrame(r_margin["data"]).sort_values("date")
-            if len(df_m) >= 6:
-                m_bal = int(df_m["MarginPurchaseTodayBalance"].iloc[-1])
-                m_diff5 = int(m_bal - df_m["MarginPurchaseTodayBalance"].iloc[-6])
+        big_pct, big_diff, mid_people_diff, retail_diff, hold_date = 0.0, 0.0, 0, 0.0, ""
+        if r_hold.get("msg") == "success" and r_hold.get("data"):
+            df_h = pd.DataFrame(r_hold["data"])
+            dates_h = sorted(df_h["date"].unique())
+            if len(dates_h) >= 2:
+                hold_date = dates_h[-1]
+                cur_h, prev_h = df_h[df_h["date"] == dates_h[-1]], df_h[df_h["date"] == dates_h[-2]]
+                is_1000 = lambda d: d["HoldingSharesLevel"].astype(str).str.contains("1,000|more", na=False)
+                is_400 = lambda d: d["HoldingSharesLevel"].astype(str).str.contains("400-600|600-800|800-1,000", na=False)
+                is_retail = lambda d: d["HoldingSharesLevel"].astype(str).str.contains("1-999|1,000-5,000|5,001-10,000|10,001-15,000|15,001-20,000|20,001-30,000|30,001-40,000|40,001-50,000", na=False)
+                big_pct = float(cur_h[is_1000(cur_h)]["percent"].sum())
+                big_diff = round(big_pct - float(prev_h[is_1000(prev_h)]["percent"].sum()), 2)
+                mid_people_diff = int(cur_h[is_400(cur_h)]["people"].sum() - prev_h[is_400(prev_h)]["people"].sum())
+                retail_diff = round(float(cur_h[is_retail(cur_h)]["percent"].sum()) - float(prev_h[is_retail(prev_h)]["percent"].sum()), 2)
 
-        # 綜合計算主力動向分數 (-1.0 ~ +1.0)
-        score = max(min(inst_5 / 2500.0, 0.45), -0.45) + max(min(inst_20 / 8000.0, 0.35), -0.35) - max(min(m_diff5 / 2000.0, 0.20), -0.20)
+        score = 0.0
+        score += max(min(big_diff * 0.45, 0.45), -0.45)
+        score += max(min(inst_5 / 3000.0, 0.35), -0.35)
+        score += max(min(inst_20 / 10000.0, 0.20), -0.20)
         score = round(max(min(score, 1.0), -1.0), 2)
 
         if score >= 0.20:
-            verdict, color = "🟢 主力法人持續吃貨 — 籌碼偏多（沒跑）", "#16A34A"
+            verdict, color = "🟢 主力吸貨集中 — 籌碼偏多（沒跑）", "#16A34A"
         elif score <= -0.20:
-            verdict, color = "🔴 法人連續倒貨／散戶融資接刀 — 主力有跑掉跡象", "#DC2626"
+            verdict, color = "🔴 大戶減碼倒貨 — 主力有跑掉跡象", "#DC2626"
         else:
-            verdict, color = "🟡 土洋對作／籌碼換手整理 — 中性觀察", "#D97706"
+            verdict, color = "🟡 法人輪動／集中度維穩 — 中性偏穩", "#D97706"
 
-        streak_txt = f"連買 {streak} 日" if streak > 0 else (f"連賣 {abs(streak)} 日" if streak < 0 else "買賣互見")
-        margin_txt = f"融資近5日 <b>{m_diff5:+,} 張</b>（餘額 {m_bal:,} 張，{'散戶融資增、籌碼轉亂' if m_diff5 > 200 else ('融資減肥、籌碼安定' if m_diff5 < -200 else '水位穩定')}）"
         bullets = [
-            f"<b>三大法人近 5 日</b> 合計 <b>{inst_5:+,} 張</b>（<b>{streak_txt}</b>），其中外資 {f_5:+,} 張、投信 {t_5:+,} 張、自營 {d_5:+,} 張。",
-            f"<b>中長線波段籌碼</b> 近 10 日累計 <b>{inst_10:+,} 張</b>、近 20 日累計 <b>{inst_20:+,} 張</b>（{'波段大戶持續布局' if inst_20 > 0 else '波段資金持續撤出'}）。",
-            f"<b>散戶融資動向</b> {margin_txt}。",
+            f"<b>千張大戶持股</b> 目前佔比 <b>{big_pct:.2f}%</b>（近週變動 <b>{big_diff:+.2f}pp</b>），{'大戶持續吃貨集中' if big_diff > 0 else ('大戶逢高調節倒貨' if big_diff < 0 else '持股水位持平')}。",
+            f"<b>中實戶與散戶</b> 400~1000張中實戶人數 <b>{mid_people_diff:+d} 戶</b>、散戶持股佔比 <b>{retail_diff:+.2f}pp</b>（{'散戶接刀、籌碼轉散' if retail_diff > 0.2 and big_diff < 0 else '籌碼流向穩定'}）。",
+            f"<b>三大法人近 5 日</b> 合計 <b>{inst_5:+,} 張</b>（外資 {f_5:+,} 張、投信 {t_5:+,} 張）；<b>近 20 日</b>累計 <b>{inst_20:+,} 張</b>。",
         ]
-        return {"score": score, "verdict": verdict, "color": color, "bullets": bullets, "hold_date": last_date}
+        return {"score": score, "verdict": verdict, "color": color, "bullets": bullets, "hold_date": hold_date,
+                "big_pct": big_pct, "big_diff": big_diff, "inst_5": inst_5}
     except Exception:
         return None
 
@@ -932,32 +870,7 @@ def get_live(codes):
                                            "date": f"{d[:4]}-{d[4:6]}-{d[6:8]}" if len(d) == 8 else None}
     except Exception:
         pass
-    tw_now = datetime.now(timezone.utc) + timedelta(hours=8)
-    missing = [c for c in codes if str(c) not in out]
-    if missing:
-        try:
-            today_str = tw_now.strftime("%Y-%m-%d")
-            tickers = [f"{c}{sfx}" for c in missing for sfx in (".TW", ".TWO")]
-            yd = yf.download(tickers, period="1d", interval="1m", group_by="ticker", progress=False, threads=True)
-            for c in missing:
-                for sfx in (".TW", ".TWO"):
-                    tk = f"{c}{sfx}"
-                    sub = yd[tk] if isinstance(yd.columns, pd.MultiIndex) and tk in yd.columns.get_level_values(0) else (yd if len(tickers) == 1 else None)
-                    if sub is not None and not sub.dropna(subset=["Close"]).empty:
-                        sub = sub.dropna(subset=["Close"])
-                        out[str(c)] = {
-                            "price": float(sub["Close"].iloc[-1]),
-                            "yesterday": None,
-                            "open": float(sub["Open"].iloc[0]),
-                            "high": float(sub["High"].max()),
-                            "low": float(sub["Low"].min()),
-                            "volume": int(sub["Volume"].sum()),
-                            "date": today_str,
-                        }
-                        break
-        except Exception:
-            pass
-    return out, tw_now.strftime("%H:%M:%S")
+    return out, (datetime.now(timezone.utc) + timedelta(hours=8)).strftime("%H:%M:%S")
 
 
 def volume_factor(day, now):
@@ -1038,7 +951,7 @@ def scan_stock(df, info, is_bear, min_vol, min_price, only_pat):
 
     box_r = (float(hi.iloc[-6:-1].max()) - float(lo.iloc[-6:-1].min())) / max(float(lo.iloc[-6:-1].min()), 1e-6)
     near = lambda lv, tol: abs(cc - lv) / lv <= tol or abs(clow - lv) / lv <= tol
-    tgt_p, tgt_txt, _, _, lock = calc_dynamic_target(df, cc, m20, m60, is_etf)
+    lock = f"{LOCK_TXT}{ft(cc * LOCK_M)}"
 
     def row(suffix, level, buy, sell, stop, sk):
         return {"代號": info["id"], "名稱": f"{info['name']} {suffix}", "型態": pstr, "位階": level, "現價": f"{ft(cc)} ({pct:+.1f}%)",
@@ -1055,7 +968,7 @@ def scan_stock(df, info, is_bear, min_vol, min_price, only_pat):
         dyn_stop = min(cc * 0.975, max(cc * STOP_M, st_val))
         sig_a = "🌊第3浪主升" if "🌊第3浪主升" in pstr else ("一陽穿三線" if "一陽穿三線" in pstr else ("ST翻綠爆量" if cond_a2 and not cond_a1 else "主升突破"))
         a = row(f"({sig_a})", f"量{vr:.1f}x/RSI{rsi:.0f}", f"{ft(cc * 0.995)}~{ft(cc * 1.01)}",
-                f"目標{tgt_txt}｜{lock}｜守ST({ft(st_val)})/5日({ft(m5)})", f"收盤破 {ft(dyn_stop)} ({(dyn_stop - cc) / cc * 100:.1f}%)",
+                f"{lock}｜守ST({ft(st_val)})/5日({ft(m5)})", f"收盤破 {ft(dyn_stop)} ({(dyn_stop - cc) / cc * 100:.1f}%)",
                 pbonus + vr * 10 + (20 if cond_a2 else 0))
 
     # 引擎 B：黃金分割＋季線共振（含波浪第4浪低接獨立入選，適度放寬）
@@ -1071,7 +984,7 @@ def scan_stock(df, info, is_bear, min_vol, min_price, only_pat):
             conf = hf is not None and abs(hf - m60) / m60 <= 0.03
             sig_b = "🌊第4浪低接" if cond_b_wave else ("🔥季線共振" if conf else "📐低接")
             b = row(sig_b, f"Fib{'618' if hf == f6 else '500'}/RSI{rsi:.0f}" if hf else f"第4浪/RSI{rsi:.0f}",
-                    f"{ft(base_p * 0.99)}~{ft(base_p * 1.005)}", f"{tgt_txt}｜{lock}",
+                    f"{ft(base_p * 0.99)}~{ft(base_p * 1.005)}", f"觸月線({ft(m20)})落袋｜{lock}",
                     f"收盤破 {ft(max(f7, cc * STOP_M))} ({STOP_TXT})", pbonus + (100 if conf else 0) + (55 - rsi))
 
     # 引擎 C：高勝率左側超跌低接（含波浪C浪止跌、島狀反轉獨立入選，放寬空頭限制）
@@ -1085,7 +998,7 @@ def scan_stock(df, info, is_bear, min_vol, min_price, only_pat):
         if ((n120 or n240 or nf7) and (rsi <= rsi_lim or b20 <= -(R["c_bias"] * 0.85)) and right_turn) or cond_c_wave:
             stag = "🌊C浪止跌" if "🌊C浪止跌" in pstr else ("島狀反轉" if "島狀反轉" in pstr else ("🧲年線" if n240 else ("🧲半年線" if n120 else "🧲Fib786")))
             c_ = row(stag, f"乖離{b20 * 100:.1f}%/RSI{rsi:.0f}", f"{ft(cc * 0.985)}~{ft(cc)}",
-                  f"{tgt_txt}｜{lock}", f"收盤破 {ft(cc * STOP_M)} ({STOP_TXT})",
+                     f"觸月線({ft(m20)})落袋｜{lock}", f"收盤破 {ft(cc * STOP_M)} ({STOP_TXT})",
                      pbonus * 2 + (45 - rsi))
     return a, b, c_
 
@@ -1293,34 +1206,13 @@ if twii:
 
         tw_wave_status = f"{wave_name} ({pos_pct:.0f}%)"
         tw_wave_sub = est_target
-    @st.fragment(run_every=30)
-    def _render_live_twii():
-        _tw = twii
-        _tw_ts = (datetime.now(timezone.utc) + timedelta(hours=8)).strftime("%H:%M:%S")
-        try:
-            _txt = requests.get("https://" + "tw" + ".quote.finance." + "yahoo" + ".net/quote/q?type=ta&perd=d&mkt=10&sym=%23001", headers={"User-Agent": "Mozilla/5.0"}, timeout=4, verify=False).text
-            _j = json.loads(_txt[_txt.find("{"):_txt.rfind("}")+1])
-            _ta = (_j.get("ta") or [{}])[-1]
-            _li = float(_ta.get("c") or 0)
-            _pi = float((_j.get("mem") or {}).get("129") or (_tw["close"] - _tw["diff"]))
-            if _li > 1000 and _pi > 1000:
-                _tw = {**_tw, "close": _li, "diff": _li - _pi, "pct": (_li - _pi) / _pi * 100}
-        except Exception:
-            pass
-
-        _ib = bool(_tw["close"] < _tw["ma60"])
-        st.markdown("""<style>[data-testid="stMetricDelta"]{font-size:1.35rem !important;font-weight:700 !important;color:#334155 !important;background:#F1F5F9;padding:4px 10px;border-radius:6px;margin-top:4px;}[data-testid="stMetricDelta"] svg{display:none;}</style>""", unsafe_allow_html=True)
-        c1, c2 = st.columns(2)
-        c1.metric(f"TW 加權指數（⚡ {_tw_ts}）", f"{_tw['close']:,.0f}", f"{_tw['diff']:+,.0f} ({_tw['pct']:+.2f}%) ｜ {tw_wave_sub.replace('↑ ', '').replace('↓ ', '')}")
-        c2.metric("🌊 大盤波浪位階", tw_wave_status, f"季線：{_tw['ma60']:,.0f}（乖離 {(_tw['close']/_tw['ma60']-1)*100:+.1f}%）", delta_color="inverse")
-        _mkt_wave = f"{tw_wave_status}（{tw_wave_sub.replace('↑ ', '').replace('↓ ', '')}）"
-        if _ib:
-            st.error(f"🚨 **空頭防守**：低於季線 ({_tw['ma60']:,.0f})｜🌊 **{_mkt_wave}**｜持股 ≤ 30%，引擎 C 置頂、RSI ≤ {R['c_rsi_bear']}。")
-        else:
-            st.success(f"🟢 **多頭順風**：站上季線 ({_tw['ma60']:,.0f})｜🌊 **{_mkt_wave}**｜ST(10,3)＋ATR 動態鎖利。")
-
-    _render_live_twii()
-
+    c1, c2 = st.columns(2)
+    c1.metric("🇹🇼 加權指數", f"{twii['close']:,.0f}", f"{twii['diff']:+,.0f} ({twii['pct']:+.2f}%)")
+    c2.metric("🌊 大盤波浪位階", tw_wave_status, tw_wave_sub, delta_color="inverse")
+    if is_bear:
+        st.error(f"🚨 **空頭防守**：低於季線（{twii['ma60']:,.0f}），持股 ≤ 30%，引擎 C 置頂、RSI ≤ {R['c_rsi_bear']}。")
+    else:
+        st.success(f"🟢 **多頭順風**：站上季線（{twii['ma60']:,.0f}），ST(10,3)＋保本（+{BE_PCT}% 鎖 +{LOCK_PCT}%）。")
 
 t3, t1, t2 = st.tabs(["🔔 自選股", "🚀 選股", "📊 回測"])
 # ---------- 分頁 1：三引擎全天候選股 ----------
@@ -1548,44 +1440,11 @@ with t3:
             is_etf = c.startswith("00")
             ft = lambda v: fmt_tick(v, is_etf)
 
-            # 計算現價上方最近的結構壓力（月線 / 季線 / 半年線 / 年線 / 20日高 / 60日高）
-            cands_res = [
-                (v, nm) for v, nm in ((m20, "月線"), (m60, "季線"), (m120, "半年線"), (m240, "年線"), (h20, "20日高"), (h60, "60日高"))
-                if v is not None and not pd.isna(v) and v > cc * 1.005
-            ]
-            if cands_res:
-                res_v, res_nm = min(cands_res, key=lambda x: x[0])
-                next_res_txt = f"{res_nm}({ft(res_v)})"
-            else:
-                next_res_txt = f"前高({ft(max(h20, cc * 1.065))})"
-
-            has_trend_buy = any(any(kw in b for kw in ("突破", "主升", "翻綠", "穿三線", "旗型", "三角", "島狀", "吞噬", "止跌", "破底翻")) for b in bt)
-            tgt_p, tgt_txt, _, _, dyn_lock_txt = calc_dynamic_target(df, cc, m20, m60, is_etf)
-            _h60, _l60 = float(df["High"].tail(60).max()), float(df["Low"].tail(60).min())
-            _h20 = float(df["High"].tail(20).max())
-            _fib236 = _l60 + (_h60 - _l60) * 0.236
-            _fib382 = _l60 + (_h60 - _l60) * 0.382
-            _res_cands = [
-                ("月線", m20),
-                ("ST壓", st_val if st_dir == -1 else None),
-                ("季線", m60),
-                ("Fib0.236", _fib236),
-                ("前高", _h20),
-                ("Fib0.382", _fib382),
-            ]
-            _valid_half = [(nm, val) for nm, val in _res_cands if val is not None and not pd.isna(val) and cc * 1.02 <= val <= tgt_p * 0.97]
-            if _valid_half:
-                _h_nm, _h_val = min(_valid_half, key=lambda x: x[1])
-                half_lbl = f"出一半 {ft(_h_val)}({_h_nm})｜"
-            elif tgt_p >= cc * 1.045:
-                half_lbl = f"出一半 {ft((cc + tgt_p) / 2.0)}(中點)｜"
-            else:
-                half_lbl = ""
-                
             if cc >= m20 and st_dir == 1:
                 sup_b = max(m5, st_val) if max(m5, st_val) <= cc * 1.01 else m20
                 buy_rng = f"{ft(sup_b * 0.995)}~{ft(sup_b * 1.008)}"
-                sell_rng = f"{half_lbl}過壓看 {next_res_txt} / 守ST({ft(st_val)})" if has_trend_buy else f"{half_lbl}{tgt_txt} / 守ST({ft(st_val)})"
+                tgt_p = max(h20, cc * 1.065)
+                sell_rng = f"前高 {ft(tgt_p)} / 守ST({ft(st_val)})"
             else:
                 all_sups = [x for x in (f6, m60, f7, m120, m240, l60) if x is not None and not pd.isna(x) and x > 0]
                 below_sups = [x for x in all_sups if x <= cc * 1.002]
@@ -1598,13 +1457,9 @@ with t3:
                     est_low = max(min(fib_ext127, atr_chan, cc * 0.985), cc * 0.91)
                     est_high = max(min(max(fib_ext127, atr_chan), cc * 0.992), est_low * 1.012)
                     buy_rng = f"⚡測距 {ft(est_low)}~{ft(est_high)}"
+                res_p = m20 if cc < m20 else (st_val if st_dir == -1 else h20)
+                sell_rng = f"觸月線({ft(res_p)})落袋" if cc < m20 else f"壓力 {ft(res_p)} 落袋"
 
-                if has_trend_buy:
-                    sell_rng = f"{half_lbl}壓力 {next_res_txt} / {LOCK_TXT}{ft(cc * LOCK_M)}"
-                elif cc < m20:
-                    sell_rng = f"{half_lbl}{tgt_txt}｜{dyn_lock_txt}"
-                else:
-                    sell_rng = f"{half_lbl}{tgt_txt}｜{dyn_lock_txt}"
             rows.append({"股票": lbl, "現價": f"{'⚡' if c in live else ''}{ft(cc)} ({(cc - pc) / pc * 100:+.1f}%)",
                          "買點區間": buy_rng, "目標賣點": sell_rng, "訊號": pat})
             wcharts[lbl] = (df, lbl)
@@ -1665,6 +1520,7 @@ with t3:
             render_chart(*wcharts[target_lbl])
 
     render_watchlist_live()
+
 
 
 
