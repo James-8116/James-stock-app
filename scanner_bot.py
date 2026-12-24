@@ -689,14 +689,27 @@ def build_payload(twii, is_bear, bo, rb, lb, session_tag="📊盤後總結"):
     for title, col, items in ([sec_c, sec_b, sec_a] if is_bear else [sec_a, sec_b, sec_c]):
         if items:
             body += [{"type": "separator", "margin": "md"}, build_box(f"{title} ({len(items)}檔)", col, items)]
+
+    # 收集本次推播所有不重複代號，製作一鍵全部匯入按鈕
+    all_codes = list(dict.fromkeys([x["id"] for x in (bo + rb + lb)]))
+    footer_btns = []
+    if all_codes:
+        footer_btns.append({
+            "type": "button", "style": "primary", "color": "#0F766E", "height": "sm",
+            "action": {"type": "message", "label": f"➕ 一鍵全部加入自選 ({len(all_codes)}檔)", "text": f"新增 {' '.join(all_codes)}"}
+        })
+    footer_btns.append({
+        "type": "button", "style": "primary", "color": "#2563EB", "height": "sm", "margin": "sm" if all_codes else "none",
+        "action": {"type": "uri", "label": "📈 開啟互動 K 線與賣點看板", "uri": APP_URL}
+    })
+
     bubble = {
         "type": "bubble", "size": "mega",
         "header": BOX([T(f"📊 台股 AI 三引擎選股｜{session_tag}", "md", weight="bold", color="#FFFFFF", adjustMode="shrink-to-fit"),
                        T(f"推播時間：{now}", "xs", color="#E2E8F0", margin="xs")],
                       backgroundColor="#991B1B" if is_bear else "#1E3A8A", paddingAll="14px"),
         "body": BOX(body),
-        "footer": BOX([{"type": "button", "style": "primary", "color": "#2563EB", "height": "sm",
-                        "action": {"type": "uri", "label": "📈 開啟互動 K 線與賣點看板", "uri": APP_URL}}]),
+        "footer": BOX(footer_btns, spacing="sm"),
     }
     return {"to": LINE_USER_ID, "messages": [{"type": "flex", "altText": f"📊 台股 AI 三引擎盤後訊號 ({now})", "contents": bubble}]}
 
