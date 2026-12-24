@@ -1051,21 +1051,25 @@ def build_alert_payload(items, twii, now, history=None):
         ], margin="md", paddingAll="8px", backgroundColor="#F8FAFC", cornerRadius="6px"))
 
     # 下方連在一起顯示「今日盤中已出現訊號累計（含買進價／賣出價）」
+    # 下方連在一起顯示「今日盤中已出現訊號累計（同檔同方向自動合併成一行，保留首次觸發價）」
     if history:
         hist_rows = [T("📌 今日盤中已出現訊號累計", "xs", weight="bold", color="#0F172A")]
-        seen = set()
+        hist_merged = {}
         for h in history:
             parts = h.split("|")
             if len(parts) >= 5:
                 h_code, h_name, h_kind, h_px, h_tag = parts[0], parts[1], parts[2], parts[3], parts[4]
-                uid = f"{h_code}|{h_kind}|{h_tag}"
-                if uid in seen:
-                    continue
-                seen.add(uid)
-                icon = "🟢買" if h_kind == "buy" else "🔴賣"
-                act_label = "買進價" if h_kind == "buy" else "賣出價"
-                col = "#B91C1C" if h_kind == "buy" else "#15803D"
-                hist_rows.append(T(f"{icon} {h_code} {h_name}｜{act_label} {h_px} ({h_tag})", "xs", color=col, margin="xs", wrap=True))
+                uid = (h_code, h_kind)
+                if uid not in hist_merged:
+                    hist_merged[uid] = {"code": h_code, "name": h_name, "kind": h_kind, "px": h_px, "tags": []}
+                if h_tag not in hist_merged[uid]["tags"]:
+                    hist_merged[uid]["tags"].append(h_tag)
+        for item in hist_merged.values():
+            icon = "🟢買" if item["kind"] == "buy" else "🔴賣"
+            act_label = "買進價" if item["kind"] == "buy" else "賣出價"
+            col = "#B91C1C" if item["kind"] == "buy" else "#15803D"
+            tags_txt = "/".join(item["tags"])
+            hist_rows.append(T(f"{icon} {item['code']} {item['name']}｜{act_label} {item['px']} ({tags_txt})", "xs", color=col, margin="xs", wrap=True))
         if len(hist_rows) > 1:
             rows.append({"type": "separator", "margin": "md"})
             rows.append(BOX(hist_rows, margin="md", paddingAll="8px", backgroundColor="#F1F5F9", cornerRadius="6px"))
