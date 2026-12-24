@@ -32,7 +32,8 @@ HDR = {"User-Agent": "Mozilla/5.0"}
 
 # ================= 共用規則（rules.json）=================
 RULE_DEFAULTS = {
-    "be_trigger": 0.065, "be_lock": 0.025, "close_stop": 0.065, "a_shadow_live": 0.40,
+    "be_trigger": 0.065, "be_lock": 0.025, "take_profit": 0.12, "close_stop": 0.065,
+    "max_hold": 18, "a_shadow_live": 0.40,
     "c_rsi": 30, "c_rsi_bear": 28, "c_bias": 0.10, "min_vol": 1000, "min_price": 20,
     "cand_top": 12, "top_n": 5, "alert_min_elapsed": 30,
     "wave_short_days": 140, "wave_short_scale": 0.65,
@@ -855,17 +856,62 @@ def merge_live(df, q, vol_factor=1.0):
     return df
 
 
+def sim_swing_exit(df):
+    """與 app.py render_chart 完全同步：追蹤近 60 日波段進場後的停利(+12%)/停損/保本/到期倒三角賣訊"""
+    lb = min(60, len(df))
+    if len(df) < 65:
+        return []
+    sub = df.iloc[-lb:]
+    off, gap_min = len(df) - lb, max(3, lb // 12)
+    _, st_dir_full = calc_supertrend(df, period=10, multiplier=3.0)
+
+    holding, entry_p, entry_idx, peak_p = False, 0.0, 0, 0.0
+    last_bx_idx, last_sx_idx = -999, -999
+    today_reasons = []
+
+    for idx in range(lb):
+        if off + idx < 60:
+            continue
+        sl = df.iloc[:off + idx + 1]
+        cur_c, cur_h = float(sub["Close"].iloc[idx]), float(sub["High"].iloc[idx])
+        b, _ = detect_patterns(sl, True)
+        if int(st_dir_full.iloc[off + idx]) == 1 and int(st_dir_full.iloc[off + idx - 1]) == -1:
+            b = ["ST翻綠"] + b
+        s = detect_sell(sl)
+
+        if not holding and b and (idx - last_bx_idx >= gap_min):
+            holding, entry_p, entry_idx, peak_p = True, cur_c, idx, cur_c
+            last_bx_idx = idx
+        elif holding:
+            peak_p = max(peak_p, cur_h)
+            sell_reasons = list(s)
+            if cur_c <= entry_p * (1 - R["close_stop"]):
+                sell_reasons.append(f"停損(-{R['close_stop']*100:.1f}%)")
+            elif peak_p >= entry_p * (1 + R["be_trigger"]) and cur_c <= entry_p * (1 + R["be_lock"]):
+                sell_reasons.append("保本出")
+            elif cur_c >= entry_p * (1 + R["take_profit"]):
+                sell_reasons.append(f"停利(+{R['take_profit']*100:.0f}%)")
+            elif idx - entry_idx >= R["max_hold"]:
+                sell_reasons.append(f"到期({R['max_hold']}日)")
+
+            if sell_reasons and (idx - last_sx_idx >= gap_min):
+                last_sx_idx = idx
+                holding = False
+                if idx == lb - 1:
+                    today_reasons = [(r, entry_p) for r in sell_reasons]
+    return today_reasons
+
+
 def collect_alerts(code, df, name, is_bear):
-    """回傳 [(類型, 標籤, 說明)]（類型 buy / sell）：與看板「買賣訊號」欄位同一套判斷，並補齊完整賣出價建議"""
+    """回傳 [(類型, 標籤, 說明)]（類型 buy / sell）：與看板 K 線圖買賣倒三角完全同步"""
     is_etf = code.startswith("00")
     ft = lambda v: fmt_tick(v, is_etf)
     cc = float(df["Close"].iloc[-1])
     m5 = float(df["Close"].rolling(5).mean().iloc[-1])
     m20 = float(df["Close"].rolling(20).mean().iloc[-1])
-    lock = f"{LOCK_TXT}{ft(cc * LOCK_M)}"
+    m60 = float(df["Close"].rolling(60).mean().iloc[-1])
     stop_txt = f"收盤破 {ft(cc * STOP_M)} ({STOP_TXT})"
 
-    # 計算現價上方最近的結構壓力（月線 / 季線 / 半年線 / 年線 / 前高）作為賣出價參考
     h20 = float(df["High"].iloc[-20:].max())
     h60 = float(df["High"].iloc[-60:].max()) if len(df) >= 60 else h20
     cands_res = [
@@ -874,19 +920,22 @@ def collect_alerts(code, df, name, is_bear):
         if len(df) >= p
     ] + [(h20, "20日高"), (h60, "60日高")]
     above_res = [(v, nm) for v, nm in cands_res if not pd.isna(v) and v > cc * 1.005]
-    if above_res:
-        res_v, res_nm = min(above_res, key=lambda x: x[0])
-        res_hint = f"{res_nm}({ft(res_v)})"
-    else:
-        res_hint = f"前高({ft(max(h20, cc * 1.065))})"
+    res_hint = f"{min(above_res, key=lambda x: x[0])[1]}({ft(min(above_res, key=lambda x: x[0])[0])})" if above_res else f"前高({ft(max(h20, cc * 1.065))})"
 
     out = []
-    # 賣出/警示訊號（補充防守或停利參考）
-    for t in detect_sell(df):
-        res_tgt = m20 if cc < m20 else h20
-        out.append(("sell", t, f"現價 {ft(cc)}｜反彈不過 {ft(res_tgt)} 建議減碼｜{stop_txt}"))
+    # 1. 波段停利(+12%) / 停損 / 保本倒三角賣訊（與看板 K 線圖 100% 同步）
+    for reason, ep in sim_swing_exit(df):
+        gain_pct = (cc - ep) / ep * 100
+        out.append(("sell", f"▼{reason}", f"現價 {ft(cc)}（波段進場參考 {ft(ep)}，累計 {gain_pct:+.1f}%）｜觸發看板賣出倒三角，建議分批獲利或嚴守紀律"))
 
-    # 買進型態訊號（附上買點區間、短線壓力目標＋鎖利賣出價、防守停損）
+    # 2. 單日高檔轉弱型態（排除與上面重複的標籤）
+    exist_tags = {x[1] for x in out}
+    for t in detect_sell(df):
+        if f"▼{t}" not in exist_tags and t not in exist_tags:
+            res_tgt = m20 if cc < m20 else h20
+            out.append(("sell", t, f"現價 {ft(cc)}｜反彈不過 {ft(res_tgt)} 建議減碼｜{stop_txt}"))
+
+    # 3. 買進型態訊號
     buys, _ = detect_patterns(df, False)
     _, st_dir = calc_supertrend(df, period=10, multiplier=3.0)
     if int(st_dir.iloc[-1]) == 1 and int(st_dir.iloc[-2]) == -1:
@@ -901,7 +950,7 @@ def collect_alerts(code, df, name, is_bear):
     for t in buys:
         out.append(("buy", t, f"買點 {default_buy} ｜ 停利 {default_sell} ｜ 防守 {stop_txt}"))
 
-    # 三引擎進場訊號
+    # 4. 三引擎進場訊號
     for tag, hit in zip(("🚀引擎A", "📉引擎B", "🧲引擎C"), scan_stock(df, {"id": code, "name": name}, is_bear, 0, 0)):
         if hit:
             out.append(("buy", f"{tag} {hit['note']}", f"買點 {hit['buy']} ｜ 停利 {hit['sell']} ｜ 防守 {hit['stop']}"))
