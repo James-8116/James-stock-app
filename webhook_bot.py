@@ -1070,12 +1070,13 @@ def get_line_quota():
         return f"⚠️ 查詢額度失敗：{e}"
 
 def setup_rich_menu():
-    """透過 LINE Messaging API 自動建立並啟用底部 3 格圖文選單（掃描 / 選股 / 額度）"""
-    import struct, zlib
+    """透過 LINE Messaging API 自動建立日夜雙棲柔和莫蘭迪霧灰調的底部 3 格圖文選單"""
+    import io
     api_base = "https://api.line." + "me/v2/bot"
     data_base = "https://api-data.line." + "me/v2/bot"
     headers = {"Authorization": f"Bearer {LINE_TOKEN}", "Content-Type": "application/json"}
     try:
+        from PIL import Image, ImageDraw, ImageFont
         old = requests.get(f"{api_base}/richmenu/list", headers=headers, timeout=8).json()
         for rm in old.get("richmenus", []):
             requests.delete(f"{api_base}/richmenu/{rm['richMenuId']}", headers=headers, timeout=5)
@@ -1099,41 +1100,47 @@ def setup_rich_menu():
             return f"⚠️ 建立選單失敗：{r.text}"
         rm_id = r.json()["richMenuId"]
 
-        w, h = 1200, 405
-        raw = bytearray()
-        for y in range(h):
-            raw.append(0)
-            if y < 6 or y >= h - 6:
-                raw.extend(b"\x38\xbd\xf8" * w)
-            else:
-                row = bytearray()
-                for x in range(w):
-                    if x in (399, 400, 799, 800):
-                        row.extend(b"\x33\x41\x55")
-                    elif x < 400:
-                        row.extend(b"\x0f\x17\x2a")
-                    elif x < 800:
-                        row.extend(b"\x1e\x3a\x8a")
-                    else:
-                        row.extend(b"\x0f\x76\x6e")
-                raw.extend(row)
+        font_path = "/tmp/NotoSansTC-Bold.otf"
+        if not os.path.exists(font_path):
+            f_url = "https://raw.githubusercontent." + "com/notofonts/noto-cjk/main/Sans/OTF/TraditionalChinese/NotoSansCJKtc-Bold.otf"
+            fr = requests.get(f_url, timeout=20)
+            if fr.status_code == 200:
+                with open(font_path, "wb") as f:
+                    f.write(fr.content)
 
-        def chunk(tag, data):
-            return struct.pack("!I", len(data)) + tag + data + struct.pack("!I", zlib.crc32(tag + data) & 0xffffffff)
+        img = Image.new("RGB", (1200, 405), (44, 53, 69))
+        draw = ImageDraw.Draw(img)
 
-        png_bytes = (b"\x89PNG\r\n\x1a\n"
-                     + chunk(b"IHDR", struct.pack("!IIBBBBB", w, h, 8, 2, 0, 0, 0))
-                     + chunk(b"IDAT", zlib.compress(bytes(raw), 6))
-                     + chunk(b"IEND", b""))
+        # 日夜雙棲柔和莫蘭迪霧灰調（低藍光、夜間不刺眼、白天清晰）
+        bg_colors = [(44, 53, 69), (40, 58, 62), (56, 52, 50)]
+        title_colors = [(241, 245, 249), (236, 253, 245), (250, 245, 240)]
+        sub_colors = [(148, 163, 184), (153, 184, 180), (184, 174, 166)]
+        titles = ["自選掃描", "全市場選股", "查詢額度"]
+        subs = ["快篩 20 檔自選", "AI 三引擎精選", "本月免費推播數"]
 
+        font_lg = ImageFont.truetype(font_path, 56) if os.path.exists(font_path) else ImageFont.load_default()
+        font_sm = ImageFont.truetype(font_path, 30) if os.path.exists(font_path) else ImageFont.load_default()
+
+        for i in range(3):
+            x0 = i * 400
+            draw.rectangle([x0, 0, x0 + 400, 405], fill=bg_colors[i])
+            if i > 0:
+                draw.line([(x0, 55), (x0, 350)], fill=(71, 85, 105), width=3)
+            draw.text((x0 + 200, 155), titles[i], fill=title_colors[i], font=font_lg, anchor="mm")
+            draw.text((x0 + 200, 245), subs[i], fill=sub_colors[i], font=font_sm, anchor="mm")
+
+        draw.line([(0, 2), (1200, 2)], fill=(71, 85, 105), width=3)
+
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
         up_headers = {"Authorization": f"Bearer {LINE_TOKEN}", "Content-Type": "image/png"}
-        r_img = requests.post(f"{data_base}/richmenu/{rm_id}/content", headers=up_headers, data=png_bytes, timeout=15)
+        r_img = requests.post(f"{data_base}/richmenu/{rm_id}/content", headers=up_headers, data=buf.getvalue(), timeout=15)
         if r_img.status_code != 200:
             return f"⚠️ 上傳選單圖片失敗：{r_img.text}"
 
         r_def = requests.post(f"{api_base}/user/all/richmenu/{rm_id}", headers=headers, timeout=8)
         if r_def.status_code == 200:
-            return "✅ 底部快捷選單已建立並啟用！\n請退出聊天室再重新點進來，底部三格由左至右為：\n1️⃣【自選掃描】2️⃣【全市場選股】3️⃣【查詢額度】"
+            return "✅ 日夜雙棲柔和護眼選單已更新！\n請退出聊天室再重新點進來即可看到新樣式。"
         return f"⚠️ 啟用選單失敗：{r_def.text}"
     except Exception as e:
         return f"⚠️ 建立圖文選單發生錯誤：{e}"
