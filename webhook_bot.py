@@ -942,17 +942,20 @@ def build_watchlist_scan_card(results, title_text="📋 自選股三引擎快篩
         btn_del = BOX([T("－", "xs", color="#FFFFFF", weight="bold", align="center")], flex=1, margin="xs", backgroundColor="#DC2626",
                       cornerRadius="4px", paddingAll="4px", alignItems="center", justifyContent="center",
                       action={"type": "message", "label": f"刪除 {r['id']}", "text": f"刪除 {r['id']}"})
-        rows.append(BOX([
-            BOX([T(f"{r['id']} {r['name']}", color="#0F172A", weight="bold"),
-                 T(f"RSI {r['rsi']:.0f} ｜ 量比 {r['vol_ratio']:.1f}x", "xxs", color="#64748B")], flex=4, action=act),
-            BOX([T(f"{'⚡' if r.get('is_live') else ''}{fmt_tick(r['close'], r['id'].startswith('00'))}", color="#0F172A", weight="bold"),
-                 T(f"{'+' if r['pct'] >= 0 else ''}{r['pct']:.2f}%", "xs", color=pct_color, weight="bold")],
-                flex=3, alignItems="flex-end", action=act),
-            BOX([T(r["short_tag"], "xs", color=MODE_COLOR.get(r["mode"], "#64748B"), weight="bold")],
-                flex=3, justifyContent="center", alignItems="flex-end", action=act),
+        top_line = BOX([
+            T(f"{r['id']} {r['name']}", "sm", color="#0F172A", weight="bold", flex=5, adjustMode="shrink-to-fit", action=act),
+            T(f"{'⚡' if r.get('is_live') else ''}{fmt_tick(r['close'], r['id'].startswith('00'))}", "sm",
+              color="#0F172A", weight="bold", flex=3, align="end", action=act),
             BOX([btn_add, btn_del], "horizontal", flex=2, margin="sm", alignItems="center"),
-        ], "horizontal", alignItems="center", backgroundColor="#FFFBEB" if r["mode"] != "WAIT" else "#FFFFFF",
-            paddingAll="8px", cornerRadius="6px", margin="xs"))
+        ], "horizontal", alignItems="center")
+        sub_line = BOX([
+            T(f"RSI {r['rsi']:.0f} ｜ 量比 {r['vol_ratio']:.1f}x", "xs", color="#64748B", flex=5, action=act),
+            T(f"{'+' if r['pct'] >= 0 else ''}{r['pct']:.2f}%", "xs", color=pct_color, weight="bold", flex=3, align="end", action=act),
+            T(r["short_tag"], "xs", color=MODE_COLOR.get(r["mode"], "#64748B"), weight="bold", flex=3, align="end", action=act),
+        ], "horizontal", alignItems="center", margin="xs")
+        rows.append(BOX([top_line, sub_line], "vertical",
+                        backgroundColor="#FFFBEB" if r["mode"] != "WAIT" else "#FFFFFF",
+                        paddingAll="8px", cornerRadius="6px", margin="xs"))
     if not rows:
         rows.append(T("📭 自選股清單目前為空，請輸入「新增 2330」加入股票。", color="#64748B", wrap=True))
 
