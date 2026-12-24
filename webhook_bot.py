@@ -1070,11 +1070,32 @@ def get_line_quota():
         return f"⚠️ 查詢額度失敗：{e}"
 
 
+def trigger_github_scan():
+    """透過 GitHub API 立即觸發 daily_scan.yml 執行全市場三引擎選股"""
+    if not GH_TOKEN or not GH_REPO:
+        return "⚠️ 尚未設定 GITHUB_TOKEN 或 GITHUB_REPO，無法遠端觸發。"
+    url = f"{GH_API_BASE}{GH_REPO}/actions/workflows/daily_scan.yml/dispatches"
+    headers = {
+        "Authorization": f"token {GH_TOKEN}",
+        "Accept": "application/vnd.github.v3+json"
+    }
+    try:
+        r = requests.post(url, headers=headers, json={"ref": "main"}, timeout=8)
+        if r.status_code == 204:
+            return "🚀 已啟動雲端 AI 三引擎全市場掃描！\n約 40～60 秒後將自動推播最新「盤中快報／盤後總結」卡片給您。"
+        if r.status_code == 403:
+            return "⚠️ 權限不足（403）：請確認 Render 環境變數中的 GITHUB_TOKEN 有勾選 workflow 權限。"
+        return f"⚠️ 啟動掃描失敗（狀態碼 {r.status_code}）：{r.text[:100]}"
+    except Exception as e:
+        return f"⚠️ 連線 GitHub 失敗：{e}"
+
 def handle_text(user_text, user_id):
     """回傳要送出的 LINE 訊息（單一訊息 dict），無需回覆則回傳 None"""
     wl = get_user_watchlist(user_id)
     full = lambda pat: re.fullmatch(pat, user_text, re.IGNORECASE)
 
+    if full(r"(選股|全市場掃描|立即選股|大盤掃描|scan_all)"):
+        return say(trigger_github_scan())
     if full(r"(額度|用量|推播額度|quota)"):
         return say(get_line_quota())
     if full(r"(清單|列表|自選清單|我的自選|list|help|\?|？|說明|指令)"):
