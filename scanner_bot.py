@@ -1025,8 +1025,8 @@ def load_alert_state(today):
         pass
     return {"date": today, "sent": []}
 
-def build_alert_payload(items, twii, now):
-    """items: [(代號, 名稱, 現價文字, 類型, 標籤, 說明)] -> 同檔同方向自動合併成一張卡片"""
+def build_alert_payload(items, twii, now, history=None):
+    """items: [(代號, 名稱, 現價文字, 類型, 標籤, 說明)] -> 同檔同方向合併，並在下方附上今日所有出現過的訊號與買賣價"""
     grouped = {}
     for code, name, px, kind, tag, detail in items:
         gk = (code, kind)
@@ -1034,13 +1034,12 @@ def build_alert_payload(items, twii, now):
             grouped[gk] = {"code": code, "name": name, "px": px, "kind": kind, "tags": [], "detail": ""}
         if tag not in grouped[gk]["tags"]:
             grouped[gk]["tags"].append(tag)
-        # 若有引擎A/B/C的專屬買賣點，優先採用；否則保留第一筆操作價位
         if detail and (not grouped[gk]["detail"] or any(e in tag for e in ("引擎A", "引擎B", "引擎C"))):
             grouped[gk]["detail"] = detail
 
     rows = []
     merged_list = list(grouped.values())
-    for g in merged_list[:20]:
+    for g in merged_list[:15]:
         buy = g["kind"] == "buy"
         tag_str = " / ".join(g["tags"])
         rows.append(BOX([
@@ -1050,20 +1049,39 @@ def build_alert_payload(items, twii, now):
             T(tag_str, color="#B91C1C" if buy else "#15803D", weight="bold", margin="xs", wrap=True),
             *([T(g["detail"], "xs", color="#475569", margin="xs", wrap=True)] if g["detail"] else []),
         ], margin="md", paddingAll="8px", backgroundColor="#F8FAFC", cornerRadius="6px"))
-    if len(merged_list) > 20:
-        rows.append(T(f"…另有 {len(merged_list) - 20} 檔，請開啟看板查看", "xs", color="#64748B", margin="md"))
-    t_txt = f"加權 {twii['close']:,.0f} ({twii['pct']:+.2f}%) ｜ 季線 {twii['ma60']:,.0f}" if twii else ""
+
+    # 下方連在一起顯示「今日盤中已出現訊號累計（含買進價／賣出價）」
+    if history:
+        hist_rows = [T("📌 今日盤中已出現訊號累計", "xs", weight="bold", color="#0F172A")]
+        seen = set()
+        for h in history:
+            parts = h.split("|")
+            if len(parts) >= 5:
+                h_code, h_name, h_kind, h_px, h_tag = parts[0], parts[1], parts[2], parts[3], parts[4]
+                uid = f"{h_code}|{h_kind}|{h_tag}"
+                if uid in seen:
+                    continue
+                seen.add(uid)
+                icon = "🟢買" if h_kind == "buy" else "🔴賣"
+                act_label = "買進價" if h_kind == "buy" else "賣出價"
+                col = "#B91C1C" if h_kind == "buy" else "#15803D"
+                hist_rows.append(T(f"{icon} {h_code} {h_name}｜{act_label} {h_px} ({h_tag})", "xs", color=col, margin="xs", wrap=True))
+        if len(hist_rows) > 1:
+            rows.append({"type": "separator", "margin": "md"})
+            rows.append(BOX(hist_rows, margin="md", paddingAll="8px", backgroundColor="#F1F5F9", cornerRadius="6px"))
+
     codes = ",".join(dict.fromkeys(g["code"] for g in merged_list))
     bubble = {
         "type": "bubble", "size": "mega",
         "header": BOX([T("🔔 盤中買賣訊號", "md", weight="bold", color="#FFFFFF"),
-                       T(f"{now:%Y/%m/%d %H:%M}　{t_txt}".strip(), "xs", color="#E2E8F0", margin="xs", wrap=True)],
+                       T(f"推播時間：{now:%Y/%m/%d %H:%M}", "xs", color="#E2E8F0", margin="xs")],
                       backgroundColor="#7C2D12", paddingAll="14px"),
         "body": BOX(rows),
         "footer": BOX([{"type": "button", "style": "primary", "color": "#2563EB", "height": "sm",
                         "action": {"type": "uri", "label": "📈 開啟看板", "uri": f"{APP_URL}/?watch={codes}"}}]),
     }
     return {"to": LINE_USER_ID, "messages": [{"type": "flex", "altText": f"🔔 盤中買賣訊號 {len(merged_list)} 檔（{now:%H:%M}）", "contents": bubble}]}
+
 
 def alert_main():
     """盤中輪詢自選股：有「新」的買賣訊號才推播；同一檔同一訊號當天只推一次（記錄在 alert_state.json）"""
@@ -1098,7 +1116,7 @@ def alert_main():
         if df is None:
             continue
         try:
-            done = df[df.index.strftime("%Y-%m-%d") < now.strftime("%Y-%m-%d")]  # 只含已收盤的日K（算目標價用）
+            done = df[df.index.strftime("%Y-%m-%d") < now.strftime("%Y-%m-%d")]
             df["Volume"] = df["Volume"].astype(float)
             df = merge_live(df, q, vf)
             cc, pc = float(df["Close"].iloc[-1]), float(df["Close"].iloc[-2])
@@ -1114,15 +1132,17 @@ def alert_main():
                 if key not in state["sent"]:
                     new.append((code, q["name"], px, kind, tag, detail))
                     keys.append(key)
+                    clean_px = px.split(" ")[0]
+                    state.setdefault("history", []).append(f"{code}|{q['name']}|{kind}|{clean_px}|{tag}")
         except Exception as e:
             print(f"{code} 評估失敗：{e}")
     if not new:
         print("沒有新的買賣訊號")
         return
     resp = requests.post(LINE_PUSH_URL, headers={"Content-Type": "application/json", "Authorization": f"Bearer {LINE_TOKEN}"},
-                         json=build_alert_payload(new, twii, now), timeout=15)
+                         json=build_alert_payload(new, twii, now, state.get("history", [])), timeout=15)
     print("LINE Push Status:", resp.status_code, resp.text)
-    if resp.status_code == 200:  # 推播成功才記錄，失敗的下一輪會重試
+    if resp.status_code == 200:
         state["sent"] += keys
         with open(ALERT_STATE_FILE, "w", encoding="utf-8") as f:
             json.dump(state, f, ensure_ascii=False, indent=1)
