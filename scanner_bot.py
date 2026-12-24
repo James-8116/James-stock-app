@@ -594,7 +594,7 @@ def scan_stock(df, info, is_bear, min_vol=None, min_price=None):
             base_p = hf if hf else cc
             conf = hf is not None and abs(hf - m60) / m60 <= 0.03
             sig_b = "🌊第4浪低接" if cond_b_wave else ("🔥季線共振" if conf else "📐Fib回測")
-        b = {**base, "buy": f"{ft(base_p * 0.99)}~{ft(base_p * 1.005)}", "sell": f"{tgt_txt}｜{lock}",
+            b = {**base, "buy": f"{ft(base_p * 0.99)}~{ft(base_p * 1.005)}", "sell": f"{tgt_txt}｜{lock}",
                  "stop": f"收盤破 {ft(max(f7, cc * STOP_M))} ({STOP_TXT})", "note": sig_b,
                  "sk": pbonus + (100 if conf else 0) + (55 - rsi)}
 
@@ -608,7 +608,7 @@ def scan_stock(df, info, is_bear, min_vol=None, min_price=None):
         rsi_lim = (R["c_rsi_bear"] + 6) if is_bear else (R["c_rsi"] + 5)
         if ((n120 or n240 or nf7) and (rsi <= rsi_lim or b20 <= -(R["c_bias"] * 0.85)) and right_turn) or cond_c_wave:
             stag = "🌊C浪止跌" if "🌊C浪止跌" in pstr else ("島狀反轉" if "島狀反轉" in pstr else ("🧲年線" if n240 else ("🧲半年線" if n120 else "🧲Fib786")))
-        c_ = {**base, "buy": f"{ft(cc * 0.985)}~{ft(cc)}", "sell": f"{tgt_txt}｜{lock}",
+            c_ = {**base, "buy": f"{ft(cc * 0.985)}~{ft(cc)}", "sell": f"{tgt_txt}｜{lock}",
                   "stop": f"收盤破 {ft(cc * STOP_M)} ({STOP_TXT})", "note": f"{stag}/RSI{rsi:.0f}", "sk": pbonus * 2 + (45 - rsi)}
     return a, b, c_
 
@@ -659,10 +659,14 @@ def build_payload(twii, is_bear, bo, rb, lb, session_tag="📊盤後總結"):
     now = datetime.now(TW_TZ).strftime("%Y/%m/%d %H:%M")
     t_txt = f"加權 {twii['close']:,.0f} ({twii['pct']:+.2f}%) ｜ 季線 {twii['ma60']:,.0f}" if twii else "大盤讀取中"
     env_txt = "🚨 空頭防守 (收緊RSI≤28＋法人買超)" if is_bear else "🟢 多頭順風 (SuperTrend＋型態三引擎)"
-    _twii_df = locals().get("twii") if isinstance(locals().get("twii"), pd.DataFrame) else (globals().get("twii_df") if isinstance(globals().get("twii_df"), pd.DataFrame) else yf.download("^TWII", period="6mo", progress=False))
-    if isinstance(_twii_df.columns, pd.MultiIndex):
-        _twii_df.columns = _twii_df.columns.get_level_values(0)
-    wave_txt = detect_market_wave(_twii_df)
+    try:
+        _twii_df = locals().get("twii") if isinstance(locals().get("twii"), pd.DataFrame) else (globals().get("twii_df") if isinstance(globals().get("twii_df"), pd.DataFrame) else yf.download("^TWII", period="6mo", progress=False))
+        if isinstance(_twii_df.columns, pd.MultiIndex):
+            _twii_df.columns = _twii_df.columns.get_level_values(0)
+        wave_txt = detect_market_wave(_twii_df)
+    except Exception as e:
+        print("大盤波浪判讀略過：", e)
+        wave_txt = "波浪資料計算中"
     body = [T(t_txt, "xs", weight="bold", color="#334155", wrap=True),
             T(f"環境：{env_txt}", "xs", color="#B91C1C" if is_bear else "#15803D", margin="xs", wrap=True),
             T(f"波浪：🌊 {wave_txt}", "xs", weight="bold", color="#1D4ED8", margin="xs", wrap=True)]
@@ -1070,7 +1074,12 @@ def main():
     mdata = download_all(list(smap.keys()))
     groups = [[], [], []]
     for t, df in mdata.items():
-        for g, hit in zip(groups, scan_stock(df, smap[t], is_bear)):
+        try:
+            hits = scan_stock(df, smap[t], is_bear)
+        except Exception as e:  # 單一股票資料異常只略過該檔，不讓整次掃描中斷
+            print(f"{t} 掃描失敗：{e}")
+            continue
+        for g, hit in zip(groups, hits):
             if hit:
                 g.append(hit)
     bo, rb, lb = pick_top(groups, is_bear)
