@@ -1074,11 +1074,33 @@ def cmd_del(wl, codes):
     return "\n".join(parts)
 
 
+def get_line_quota():
+    """向 LINE API 查詢本月免費推播總額度與已使用則數（完全免費不扣額度）"""
+    headers = {"Authorization": f"Bearer {LINE_TOKEN}"}
+    try:
+        q = requests.get("https://api.line." + "me/v2/bot/message/quota", headers=headers, timeout=5).json()
+        c = requests.get("https://api.line." + "me/v2/bot/message/quota/consumption", headers=headers, timeout=5).json()
+        limit = q.get("value", 200)
+        used = c.get("totalUsage", 0)
+        remain = max(limit - used, 0)
+        pct = used / limit * 100 if limit > 0 else 0
+        return (
+            f"📊 本月 LINE 主動推播額度統計：\n"
+            f"• 已使用：{used} 則（{pct:.1f}%）\n"
+            f"• 剩餘額度：{remain} / {limit} 則\n\n"
+            f"💡 註：你主動傳訊息查詢、按按鈕回覆的卡片皆為「免費回覆」，不會扣除這 {limit} 則額度。"
+        )
+    except Exception as e:
+        return f"⚠️ 查詢額度失敗：{e}"
+
+
 def handle_text(user_text, user_id):
     """回傳要送出的 LINE 訊息（單一訊息 dict），無需回覆則回傳 None"""
     wl = get_user_watchlist(user_id)
     full = lambda pat: re.fullmatch(pat, user_text, re.IGNORECASE)
 
+    if full(r"(額度|用量|推播額度|quota)"):
+        return say(get_line_quota())
     if full(r"(清單|列表|自選清單|我的自選|list|help|\?|？|說明|指令)"):
         return say(format_watchlist_summary(wl))
     if full(r"(重設自選|重置自選|恢復預設|reset)"):
