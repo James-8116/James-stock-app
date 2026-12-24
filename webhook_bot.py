@@ -936,6 +936,12 @@ def build_watchlist_scan_card(results, title_text="📋 自選股三引擎快篩
     for r in results:
         pct_color = "#DC2626" if r["pct"] > 0 else ("#16A34A" if r["pct"] < 0 else "#475569")
         act = {"type": "message", "label": f"查詢 {r['id']}", "text": r["id"]}
+        btn_add = BOX([T("＋", "xs", color="#FFFFFF", weight="bold", align="center")], flex=1, backgroundColor="#0F766E",
+                      cornerRadius="4px", paddingAll="4px", alignItems="center", justifyContent="center",
+                      action={"type": "message", "label": f"新增 {r['id']}", "text": f"新增 {r['id']}"})
+        btn_del = BOX([T("－", "xs", color="#FFFFFF", weight="bold", align="center")], flex=1, margin="xs", backgroundColor="#DC2626",
+                      cornerRadius="4px", paddingAll="4px", alignItems="center", justifyContent="center",
+                      action={"type": "message", "label": f"刪除 {r['id']}", "text": f"刪除 {r['id']}"})
         rows.append(BOX([
             BOX([T(f"{r['id']} {r['name']}", color="#0F172A", weight="bold"),
                  T(f"RSI {r['rsi']:.0f} ｜ 量比 {r['vol_ratio']:.1f}x", "xxs", color="#64748B")], flex=4, action=act),
@@ -944,15 +950,13 @@ def build_watchlist_scan_card(results, title_text="📋 自選股三引擎快篩
                 flex=3, alignItems="flex-end", action=act),
             BOX([T(r["short_tag"], "xs", color=MODE_COLOR.get(r["mode"], "#64748B"), weight="bold")],
                 flex=3, justifyContent="center", alignItems="flex-end", action=act),
-            BOX([T("＋", color="#FFFFFF", weight="bold", align="center")], flex=1, margin="sm", backgroundColor="#0F766E",
-                cornerRadius="4px", paddingAll="2px", alignItems="center", justifyContent="center",
-                action={"type": "message", "label": f"新增 {r['id']}", "text": f"新增 {r['id']}"}),
+            BOX([btn_add, btn_del], "horizontal", flex=2, margin="sm", alignItems="center"),
         ], "horizontal", alignItems="center", backgroundColor="#FFFBEB" if r["mode"] != "WAIT" else "#FFFFFF",
             paddingAll="8px", cornerRadius="6px", margin="xs"))
     if not rows:
         rows.append(T("📭 自選股清單目前為空，請輸入「新增 2330」加入股票。", color="#64748B", wrap=True))
 
-    footer = [T("💡 點擊左側看詳細 ｜ 點右側「＋」加入自選", "xxs", color="#64748B", align="center", wrap=True)]
+    footer = [T("💡 點左側看詳細 ｜ 點「＋」加入、「－」移出自選", "xxs", color="#64748B", align="center", wrap=True)]
     if results:
         footer.append({"type": "button", "style": "primary", "color": "#2563EB", "height": "sm", "margin": "sm",
                        "action": {"type": "uri", "label": "📈 在看板中開啟此清單", "uri": f"{app_url}/?watch={','.join(r['id'] for r in results)}"}})
