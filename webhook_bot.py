@@ -1069,6 +1069,74 @@ def get_line_quota():
     except Exception as e:
         return f"⚠️ 查詢額度失敗：{e}"
 
+def setup_rich_menu():
+    """透過 LINE Messaging API 自動建立並啟用底部 3 格圖文選單（掃描 / 選股 / 額度）"""
+    import struct, zlib
+    api_base = "https://api.line." + "me/v2/bot"
+    data_base = "https://api-data.line." + "me/v2/bot"
+    headers = {"Authorization": f"Bearer {LINE_TOKEN}", "Content-Type": "application/json"}
+    try:
+        old = requests.get(f"{api_base}/richmenu/list", headers=headers, timeout=8).json()
+        for rm in old.get("richmenus", []):
+            requests.delete(f"{api_base}/richmenu/{rm['richMenuId']}", headers=headers, timeout=5)
+
+        menu_body = {
+            "size": {"width": 1200, "height": 405},
+            "selected": True,
+            "name": "JamesStockMenu",
+            "chatBarText": "📊 開啟看盤快捷選單",
+            "areas": [
+                {"bounds": {"x": 0, "y": 0, "width": 400, "height": 405},
+                 "action": {"type": "message", "label": "自選掃描", "text": "掃描"}},
+                {"bounds": {"x": 400, "y": 0, "width": 400, "height": 405},
+                 "action": {"type": "message", "label": "全市場選股", "text": "選股"}},
+                {"bounds": {"x": 800, "y": 0, "width": 400, "height": 405},
+                 "action": {"type": "message", "label": "查詢額度", "text": "額度"}},
+            ]
+        }
+        r = requests.post(f"{api_base}/richmenu", headers=headers, json=menu_body, timeout=8)
+        if r.status_code != 200:
+            return f"⚠️ 建立選單失敗：{r.text}"
+        rm_id = r.json()["richMenuId"]
+
+        w, h = 1200, 405
+        raw = bytearray()
+        for y in range(h):
+            raw.append(0)
+            if y < 6 or y >= h - 6:
+                raw.extend(b"\x38\xbd\xf8" * w)
+            else:
+                row = bytearray()
+                for x in range(w):
+                    if x in (399, 400, 799, 800):
+                        row.extend(b"\x33\x41\x55")
+                    elif x < 400:
+                        row.extend(b"\x0f\x17\x2a")
+                    elif x < 800:
+                        row.extend(b"\x1e\x3a\x8a")
+                    else:
+                        row.extend(b"\x0f\x76\x6e")
+                raw.extend(row)
+
+        def chunk(tag, data):
+            return struct.pack("!I", len(data)) + tag + data + struct.pack("!I", zlib.crc32(tag + data) & 0xffffffff)
+
+        png_bytes = (b"\x89PNG\r\n\x1a\n"
+                     + chunk(b"IHDR", struct.pack("!IIBBBBB", w, h, 8, 2, 0, 0, 0))
+                     + chunk(b"IDAT", zlib.compress(bytes(raw), 6))
+                     + chunk(b"IEND", b""))
+
+        up_headers = {"Authorization": f"Bearer {LINE_TOKEN}", "Content-Type": "image/png"}
+        r_img = requests.post(f"{data_base}/richmenu/{rm_id}/content", headers=up_headers, data=png_bytes, timeout=15)
+        if r_img.status_code != 200:
+            return f"⚠️ 上傳選單圖片失敗：{r_img.text}"
+
+        r_def = requests.post(f"{api_base}/user/all/richmenu/{rm_id}", headers=headers, timeout=8)
+        if r_def.status_code == 200:
+            return "✅ 底部快捷選單已建立並啟用！\n請退出聊天室再重新點進來，底部三格由左至右為：\n1️⃣【自選掃描】2️⃣【全市場選股】3️⃣【查詢額度】"
+        return f"⚠️ 啟用選單失敗：{r_def.text}"
+    except Exception as e:
+        return f"⚠️ 建立圖文選單發生錯誤：{e}"
 
 def trigger_github_scan():
     """透過 GitHub API 立即觸發 daily_scan.yml 執行全市場三引擎選股"""
@@ -1093,6 +1161,8 @@ def handle_text(user_text, user_id):
     """回傳要送出的 LINE 訊息（單一訊息 dict），無需回覆則回傳 None"""
     wl = get_user_watchlist(user_id)
     full = lambda pat: re.fullmatch(pat, user_text, re.IGNORECASE)
+    if full(r"(建立選單|設定選單|richmenu)"):
+        return say(setup_rich_menu())
 
     if full(r"(選股|全市場掃描|立即選股|大盤掃描|scan_all)"):
         return say(trigger_github_scan())
