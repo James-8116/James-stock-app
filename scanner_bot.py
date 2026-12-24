@@ -464,28 +464,41 @@ def get_twii(lb=60):
         return None
 
 
-def get_stocks():
-    """上市櫃電子科技類股名單 {代號.TW/.TWO: {id, name}}"""
-    smap = {}
-    for url, suf, kc, kn, ki in [(TWSE_OPENAPI_URL, ".TW", "公司代號", "公司簡稱", "產業別"),
-                                 (TPEX_OPENAPI_URL, ".TWO", "公司代號", "公司簡稱", "產業別")]:
+def _fetch_openapi(url, tries=3):
+    """OpenAPI 偶爾會 DNS／連線失敗，最多重試 3 次（間隔 3 秒）；回傳 list，失敗回傳 None"""
+    for i in range(tries):
         try:
             r = requests.get(url, headers=HDR, timeout=12)
             if r.status_code == 200:
-                for x in r.json():
-                    c, n, ind = (str(x.get(k, "")).strip() for k in (kc, kn, ki))
-                    if len(c) == 4 and c.isdigit() and (ind in TECH_CODES or ind in TECH_IND):
-                        smap[c + suf] = {"id": c, "name": n}
+                return r.json()
+            print(f"OpenAPI 回應 {r.status_code}（第 {i + 1}/{tries} 次）：{url}")
         except Exception as e:
-            print(f"OpenAPI 讀取略過 ({suf}): {e}")
-    if not any(k.endswith(".TWO") for k in smap):
+            print(f"OpenAPI 讀取失敗（第 {i + 1}/{tries} 次）：{e}")
+        if i < tries - 1:
+            time.sleep(3)
+    return None
+
+
+def get_stocks():
+    """上市櫃電子科技類股名單 {代號.TW/.TWO: {id, name}}；OpenAPI 取不到的市場，改用 twstock 內建名單補上（需安裝 twstock）"""
+    smap = {}
+    for url, suf, kc, kn, ki in [(TWSE_OPENAPI_URL, ".TW", "公司代號", "公司簡稱", "產業別"),
+                                 (TPEX_OPENAPI_URL, ".TWO", "公司代號", "公司簡稱", "產業別")]:
+        for x in _fetch_openapi(url) or []:
+            c, n, ind = (str(x.get(k, "")).strip() for k in (kc, kn, ki))
+            if len(c) == 4 and c.isdigit() and (ind in TECH_CODES or ind in TECH_IND):
+                smap[c + suf] = {"id": c, "name": n}
+    missing = [suf for suf in (".TW", ".TWO") if not any(k.endswith(suf) for k in smap)]
+    if missing:
         try:
             import twstock
+            print(f"OpenAPI 缺少 {missing}，改用 twstock 內建名單補上")
             for c, info in twstock.codes.items():
-                if len(c) == 4 and c.isdigit() and info.type == "股票" and str(info.group).strip() in TECH_IND:
-                    smap[c + (".TW" if info.market == "上市" else ".TWO")] = {"id": c, "name": info.name}
-        except Exception:
-            pass
+                suf = ".TW" if info.market == "上市" else ".TWO"
+                if suf in missing and len(c) == 4 and c.isdigit() and info.type == "股票" and str(info.group).strip() in TECH_IND:
+                    smap[c + suf] = {"id": c, "name": info.name}
+        except Exception as e:
+            print(f"twstock 備援無法使用（請在排程安裝 twstock）：{e}")
     return smap
 
 
@@ -1070,7 +1083,7 @@ def main():
     smap = get_stocks()
     if not smap:
         print("無法取得科技股清單，結束執行")
-        return
+        sys.exit(1)  # 讓 GitHub Actions 顯示失敗（紅燈＋通知信），不要靜悄悄地綠燈收場
     mdata = download_all(list(smap.keys()))
     groups = [[], [], []]
     for t, df in mdata.items():
