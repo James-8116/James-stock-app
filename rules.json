@@ -24,7 +24,7 @@
     "min_price": 20,
     "cand_top": 12,
     "top_n": 5,
-    "max_watchlist": 15
+    "max_watchlist": 20
   },
   "app": {},
   "scanner": {},
