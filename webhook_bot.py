@@ -932,64 +932,54 @@ def scan_watchlist(stock_ids):
 def build_watchlist_scan_card(results, title_text="📋 自選股三引擎快篩總覽"):
     triggered = [r for r in results if r["mode"] != "WAIT"]
     app_url = os.environ.get("STREAMLIT_APP_URL", "https://streamlit.app")
-    if not results:
-        bubble = {
-            "type": "bubble", "size": "mega",
-            "header": BOX([
-                T(f"⏱️ 更新時間：{now_tw().strftime('%m/%d %H:%M')}", "xs", color="#93C5FD", weight="bold"),
-                T(title_text, "xl", color="#FFFFFF", weight="bold", margin="xs"),
-            ], backgroundColor="#0F172A", paddingAll="16px"),
-            "body": BOX([T("📭 自選股清單目前為空，請輸入「新增 2330」加入股票。", color="#64748B", wrap=True)], paddingAll="12px"),
-        }
-        return {"type": "flex", "altText": title_text, "contents": bubble}
+    rows = []
+    for r in results:
+        pct_color = "#DC2626" if r["pct"] > 0 else ("#16A34A" if r["pct"] < 0 else "#475569")
+        act = {"type": "message", "label": f"查詢 {r['id']}", "text": r["id"]}
+        btn_add = T("＋", "xs", color="#FFFFFF", weight="bold", align="center", flex=1,
+                    action={"type": "message", "label": f"新增 {r['id']}", "text": f"新增 {r['id']}"})
+        btn_del = T("－", "xs", color="#FFFFFF", weight="bold", align="center", flex=1,
+                    action={"type": "message", "label": f"刪除 {r['id']}", "text": f"刪除 {r['id']}"})
+        btn_group = BOX([
+            BOX([btn_add], backgroundColor="#0F766E", cornerRadius="4px", paddingAll="3px", flex=1),
+            BOX([btn_del], backgroundColor="#DC2626", cornerRadius="4px", paddingAll="3px", flex=1, margin="xs"),
+        ], "horizontal", flex=2, margin="sm", alignItems="center")
 
-    # 每 10 檔切成一張卡片，避免超過 LINE 單張 Flex 氣泡容量上限
-    chunk_size = 10
-    chunks = [results[i:i + chunk_size] for i in range(0, len(results), chunk_size)]
-    bubbles = []
-    for idx, chunk in enumerate(chunks):
-        rows = []
-        for r in chunk:
-            pct_color = "#DC2626" if r["pct"] > 0 else ("#16A34A" if r["pct"] < 0 else "#475569")
-            act = {"type": "message", "label": f"查詢 {r['id']}", "text": r["id"]}
-            btn_add = BOX([T("＋", "xs", color="#FFFFFF", weight="bold", align="center")], flex=1, backgroundColor="#0F766E",
-                          cornerRadius="4px", paddingAll="4px", alignItems="center", justifyContent="center",
-                          action={"type": "message", "label": f"新增 {r['id']}", "text": f"新增 {r['id']}"})
-            btn_del = BOX([T("－", "xs", color="#FFFFFF", weight="bold", align="center")], flex=1, margin="xs", backgroundColor="#DC2626",
-                          cornerRadius="4px", paddingAll="4px", alignItems="center", justifyContent="center",
-                          action={"type": "message", "label": f"刪除 {r['id']}", "text": f"刪除 {r['id']}"})
-            top_line = BOX([
-                T(f"{r['id']} {r['name']}", "sm", color="#0F172A", weight="bold", flex=5, adjustMode="shrink-to-fit", action=act),
-                T(f"{'⚡' if r.get('is_live') else ''}{fmt_tick(r['close'], r['id'].startswith('00'))}", "sm",
-                  color="#0F172A", weight="bold", flex=3, align="end", action=act),
-                BOX([btn_add, btn_del], "horizontal", flex=2, margin="sm", alignItems="center"),
-            ], "horizontal", alignItems="center")
-            sub_line = BOX([
-                T(f"RSI {r['rsi']:.0f} ｜ 量比 {r['vol_ratio']:.1f}x", "xs", color="#64748B", flex=5, action=act),
-                T(f"{'+' if r['pct'] >= 0 else ''}{r['pct']:.2f}%", "xs", color=pct_color, weight="bold", flex=3, align="end", action=act),
-                T(r["short_tag"], "xs", color=MODE_COLOR.get(r["mode"], "#64748B"), weight="bold", flex=3, align="end", action=act),
-            ], "horizontal", alignItems="center", margin="xs")
-            rows.append(BOX([top_line, sub_line], "vertical",
-                            backgroundColor="#FFFBEB" if r["mode"] != "WAIT" else "#FFFFFF",
-                            paddingAll="8px", cornerRadius="6px", margin="xs"))
+        top_line = BOX([
+            T(f"{r['id']} {r['name']}", "sm", color="#0F172A", weight="bold", flex=5, adjustMode="shrink-to-fit", action=act),
+            T(f"{'⚡' if r.get('is_live') else ''}{fmt_tick(r['close'], r['id'].startswith('00'))}", "sm",
+              color="#0F172A", weight="bold", flex=3, align="end", action=act),
+            btn_group,
+        ], "horizontal", alignItems="center")
 
-        page_tag = f"（第 {idx + 1}/{len(chunks)} 頁，左右滑動切換）" if len(chunks) > 1 else "（點擊個股看詳細）"
-        footer = [T("💡 點左側看詳細 ｜ 點「＋」加入、「－」移出自選", "xxs", color="#64748B", align="center", wrap=True),
-                  {"type": "button", "style": "primary", "color": "#2563EB", "height": "sm", "margin": "sm",
-                   "action": {"type": "uri", "label": "📈 在看板中開啟此清單", "uri": f"{app_url}/?watch={','.join(r['id'] for r in results)}"}}]
-        bubbles.append({
-            "type": "bubble", "size": "mega",
-            "header": BOX([
-                T(f"⏱️ 更新時間：{now_tw().strftime('%m/%d %H:%M')} {page_tag}", "xs", color="#93C5FD", weight="bold"),
-                T(title_text, "xl", color="#FFFFFF", weight="bold", margin="xs"),
-                T(f"共掃描 {len(results)} 檔 ｜ 觸發訊號：{len(triggered)} 檔", "xs", color="#FDE047" if triggered else "#CBD5E1", weight="bold", margin="xs"),
-            ], backgroundColor="#0F172A", paddingAll="16px"),
-            "body": BOX(rows, paddingAll="12px"),
-            "footer": BOX(footer, paddingAll="10px"),
-        })
+        sub_line = BOX([
+            T(f"RSI {r['rsi']:.0f}｜量比 {r['vol_ratio']:.1f}x", "xs", color="#64748B", flex=5, action=act),
+            T(f"{'+' if r['pct'] >= 0 else ''}{r['pct']:.2f}%", "xs", color=pct_color, weight="bold", flex=3, align="end", action=act),
+            T(r["short_tag"], "xs", color=MODE_COLOR.get(r["mode"], "#64748B"), weight="bold", flex=3, align="end", action=act),
+        ], "horizontal", alignItems="center", margin="xs")
 
-    contents = bubbles[0] if len(bubbles) == 1 else {"type": "carousel", "contents": bubbles}
-    return {"type": "flex", "altText": f"{title_text}（觸發 {len(triggered)} 檔）", "contents": contents}
+        rows.append(BOX([top_line, sub_line], "vertical",
+                        backgroundColor="#FFFBEB" if r["mode"] != "WAIT" else "#FFFFFF",
+                        paddingAll="7px", cornerRadius="6px", margin="xs"))
+
+    if not rows:
+        rows.append(T("📭 自選股清單目前為空，請輸入「新增 2330」加入股票。", color="#64748B", wrap=True))
+
+    footer = [T("💡 點左側看詳細 ｜ 點「＋」加入、「－」移出自選", "xxs", color="#64748B", align="center", wrap=True)]
+    if results:
+        footer.append({"type": "button", "style": "primary", "color": "#2563EB", "height": "sm", "margin": "sm",
+                       "action": {"type": "uri", "label": "📈 在看板中開啟此清單", "uri": f"{app_url}/?watch={','.join(r['id'] for r in results)}"}})
+    bubble = {
+        "type": "bubble", "size": "mega",
+        "header": BOX([
+            T(f"⏱️ 更新時間：{now_tw().strftime('%m/%d %H:%M')}（點擊個股看詳細）", "xs", color="#93C5FD", weight="bold"),
+            T(title_text, "xl", color="#FFFFFF", weight="bold", margin="xs"),
+            T(f"共掃描 {len(results)} 檔 ｜ 觸發訊號：{len(triggered)} 檔", "xs", color="#FDE047" if triggered else "#CBD5E1", weight="bold", margin="xs"),
+        ], backgroundColor="#0F172A", paddingAll="16px"),
+        "body": BOX(rows, paddingAll="10px"),
+        "footer": BOX(footer, paddingAll="10px"),
+    }
+    return {"type": "flex", "altText": f"{title_text}（觸發 {len(triggered)} 檔）", "contents": bubble}
 
 
 # ================= LINE 收發 =================
