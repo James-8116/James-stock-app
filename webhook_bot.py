@@ -1,9 +1,9 @@
-import os, re, json, time, threading, requests
+import os, re, io, json, time, threading, requests
 import yfinance as yf
 import pandas as pd
 import numpy as np
 from datetime import datetime, timedelta, timezone, time as dtime
-from flask import Flask, request
+from flask import Flask, request, send_file
 app = Flask(__name__)
 
 # ================= 環境變數與自選股設定 =================
@@ -824,8 +824,22 @@ def build_stock_reply_card(s, in_watchlist=False):
     low_str = f"{_bm.group(1)}元" if _bm else "-"
     high_str = f"{_sm.group(1)}元" if _sm else "-"
 
+    render_url = os.environ.get("RENDER_EXTERNAL_URL", "https://" + "james-stock-app" + ".onrender.com").rstrip("/")
+    chart_img_url = f"{render_url}/chart/{sid}.png?t={int(time.time() // 60)}"
+
     bubble = {
-        "type": "bubble", "size": "mega",
+        "type": "bubble", "size": "giga",
+        "hero": {
+            "type": "image",
+            "url": chart_img_url,
+            "size": "full",
+            "aspectRatio": "16:10",
+            "aspectMode": "cover",
+            "action": {
+                "type": "uri",
+                "uri": "https://" + "james-stockapp" + ".streamlit.app/?watch=" + str(sid)
+            }
+        },
         "header": BOX([
             T(status_title, color=title_color, weight="bold"),
             T(f"{sid} {s['name']}", "xxl", color="#FFFFFF", weight="bold", margin="xs"),
@@ -1255,6 +1269,110 @@ def _process_event(ev):
         except Exception as e:
             print("送出回覆失敗：", e)
 
+@app.route("/chart/<sid>.png")
+def serve_stock_chart(sid):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib import font_manager
+
+    has_zh = False
+    for fpath in font_manager.findSystemFonts():
+        if any(k in fpath.lower() for k in ("noto", "wqy", "ming", "hei", "kai", "msjh")):
+            font_manager.fontManager.addfont(fpath)
+            plt.rcParams["font.sans-serif"] = [font_manager.FontProperties(fname=fpath).get_name()]
+            has_zh = True
+            break
+    plt.rcParams["axes.unicode_minus"] = False
+
+    sid = re.sub(r"[^0-9A-Za-z]", "", sid)
+    df = fetch_stock_df(sid) if "fetch_stock_df" in globals() else None
+    if df is None or df.empty:
+        for suf in (".TW", ".TWO"):
+            tmp = yf.download(f"{sid}{suf}", period="1y", progress=False)
+            if not tmp.empty:
+                if isinstance(tmp.columns, pd.MultiIndex):
+                    tmp.columns = tmp.columns.get_level_values(0)
+                df = tmp
+                break
+
+    fig, ax = plt.subplots(figsize=(8.8, 5.5), dpi=130)
+    fig.patch.set_facecolor("#0F172A")
+    ax.set_facecolor("#0F172A")
+
+    if df is None or len(df) < 30:
+        ax.text(0.5, 0.5, f"{sid} No Data", color="white", ha="center", va="center", fontsize=16)
+        ax.axis("off")
+    else:
+        sub = df.iloc[-75:].copy().reset_index(drop=True)
+        x = np.arange(len(sub))
+        o, h, l, c = sub["Open"].values, sub["High"].values, sub["Low"].values, sub["Close"].values
+
+        for i in range(len(sub)):
+            col = "#EF4444" if c[i] >= o[i] else "#10B981"
+            ax.plot([x[i], x[i]], [l[i], h[i]], color=col, linewidth=1.1, zorder=2)
+            bot, height = min(o[i], c[i]), max(abs(c[i] - o[i]), (h.max() - l.min()) * 0.004)
+            ax.add_patch(plt.Rectangle((x[i] - 0.32, bot), 0.64, height, color=col, zorder=3))
+
+        ma20 = df["Close"].rolling(20).mean().iloc[-len(sub):].values
+        ma60 = df["Close"].rolling(60).mean().iloc[-len(sub):].values
+        ax.plot(x, ma20, color="#F59E0B", linewidth=1.2, alpha=0.85, label="20MA")
+        ax.plot(x, ma60, color="#38BDF8", linewidth=1.4, alpha=0.9, label="60MA")
+
+        hi_w, lo_w = float(df["High"].iloc[-120:].max()), float(df["Low"].iloc[-120:].min())
+        rng = hi_w - lo_w
+        if rng > 0:
+            for ratio, col, lbl in [(0.5, "#60A5FA", "Fib 0.5"), (0.618, "#F472B6", "Fib 0.618"), (0.786, "#94A3B8", "Fib 0.786")]:
+                lvl = hi_w - rng * ratio
+                if lo_w * 0.9 <= lvl <= hi_w * 1.05:
+                    ax.axhline(lvl, color=col, linestyle="--", linewidth=0.9, alpha=0.65)
+                    ax.text(len(sub) - 0.5, lvl, f" {lbl}: {lvl:.1f}", color=col, fontsize=7.5, va="center")
+
+        if "calc_supertrend" in globals():
+            st_line, st_dir = calc_supertrend(df)
+            st_v = st_line.iloc[-len(sub):].values
+            st_d = st_dir.iloc[-len(sub):].values
+            up_y = np.where(st_d == 1, st_v, np.nan)
+            dn_y = np.where(st_d == -1, st_v, np.nan)
+            ax.plot(x, up_y, color="#22C55E", linewidth=1.6, label="ST Support")
+            ax.plot(x, dn_y, color="#F43F5E", linestyle="--", linewidth=1.4, label="ST Resist")
+
+        if "_zigzag" in globals():
+            pivots, _, _, _ = _zigzag(df.iloc[-140:], 0.08)
+            offset = len(df) - len(sub)
+            px = [p[1] + (len(df) - 140) - offset for p in pivots if (p[1] + len(df) - 140) >= offset]
+            py = [p[2] for p in pivots if (p[1] + len(df) - 140) >= offset]
+            if len(px) >= 2:
+                ax.plot(px, py, color="#FBBF24", linestyle=":", linewidth=1.5, alpha=0.9)
+
+        if "detect_chart_patterns" in globals():
+            for i in range(max(20, len(df) - len(sub)), len(df)):
+                idx = i - (len(df) - len(sub))
+                b_tags, s_tags = detect_chart_patterns(df.iloc[:i + 1])
+                if b_tags:
+                    ax.scatter(idx, l[idx] * 0.985, marker="^", color="#EF4444", s=65, zorder=5)
+                    txt = f"{b_tags[0] if has_zh else 'BUY'} {l[idx]:.1f}"
+                    ax.text(idx, l[idx] * 0.972, txt, color="#FCA5A5", fontsize=7.5, ha="center", va="top", fontweight="bold")
+                elif s_tags:
+                    ax.scatter(idx, h[idx] * 1.015, marker="v", color="#10B981", s=65, zorder=5)
+                    txt = f"{s_tags[0] if has_zh else 'SELL'} {h[idx]:.1f}"
+                    ax.text(idx, h[idx] * 1.025, txt, color="#6EE7B7", fontsize=7.5, ha="center", va="bottom", fontweight="bold")
+
+        ax.set_title(f"{sid} Strategy Chart (75D)", color="#F8FAFC", fontsize=11, fontweight="bold", loc="left", pad=8)
+        ax.tick_params(colors="#94A3B8", labelsize=8)
+        ax.grid(True, color="#1E293B", linestyle="-", linewidth=0.6)
+        for sp in ("top", "right"):
+            ax.spines[sp].set_visible(False)
+        for sp in ("bottom", "left"):
+            ax.spines[sp].set_color("#334155")
+        ax.set_xlim(-1, len(sub) + 8)
+
+    buf = io.BytesIO()
+    plt.tight_layout(pad=0.6)
+    plt.savefig(buf, format="png", facecolor=fig.get_facecolor())
+    plt.close(fig)
+    buf.seek(0)
+    return send_file(buf, mimetype="image/png")
 
 _SEEN_EVENTS = {}  # webhookEventId -> 時間；LINE 失敗重送（redelivery）時避免同一則訊息處理兩次
 
