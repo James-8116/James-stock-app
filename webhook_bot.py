@@ -844,8 +844,8 @@ def build_stock_reply_card(s, in_watchlist=False):
         T(f"🌊 大盤波浪：{s.get('mkt_wave') or (lambda d: (lambda c: ('多頭第 3 浪主升段' if c[-1] >= c[-60:].mean() and c[-1] > c[-20:-1].max() else ('多頭回檔整理浪' if c[-1] >= c[-60:].mean() else ('空頭 B 浪反彈（遇壓宜減碼）' if c[-1] > c[-10:-1].min() * 1.02 else '空頭 C 浪修正（嚴控水位）'))) if len(c) >= 60 else '資料計算中')(np.asarray(d['Close'], dtype=float).ravel()))(yf.download('^TWII', period='4mo', progress=False))}", color="#0369A1", weight="bold", margin="xs", wrap=True),
         {"type": "separator", "margin": "md"},
             BOX([
-                T(s["action_summary"], "md", color="#0F172A", weight="bold", wrap=True),
-                T(f"🟢 買進：{s['buy_advice']}", color="#1E40AF", weight="bold", margin="md", wrap=True),
+                *([T(s["action_summary"], "md", color="#0F172A", weight="bold", wrap=True)] if "警示" not in str(s.get("action_summary", "")) else []),
+                T(f"🟢 買進：{s['buy_advice']}", color="#1E40AF", weight="bold", margin="none" if "警示" in str(s.get("action_summary", "")) else "md", wrap=True),
                 T(f"🔴 停利：{s['sell_advice']}", color="#B91C1C", weight="bold", margin="sm", wrap=True),
                 T(f"🛡️ 防守/停損：{s['stop_advice']}", color="#15803D", weight="bold", margin="sm", wrap=True),
             ], margin="md", backgroundColor="#F8FAFC", paddingAll="12px", cornerRadius="8px"),
