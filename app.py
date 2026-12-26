@@ -1258,15 +1258,6 @@ with t1:
             for x in grp:
                 charts[x["_lbl"]] = (x["_df"], f"{x['_lbl']} — {x['現價']}")
 
-    q_init = st.query_params.get("watch", "")
-    url_codes = [x.strip() for x in q_init.split(",") if x.strip()]
-    if "wcodes" not in st.session_state:
-        base_codes = load_watchlist_gh() if (GH_TOKEN and GH_REPO) else ["2330", "2303"]
-        if url_codes:
-            st.session_state["wcodes"] = list(dict.fromkeys(url_codes + base_codes))[:20]
-            st.session_state["focus_code"] = url_codes[0]
-        else:
-            st.session_state["wcodes"] = base_codes
         sections = [(f"🧲 引擎 C：超跌止跌低接 TOP {top_n}", "半年線/年線/Fib 0.786 支撐＋站上 5 日線＋RSI 勾頭", lb, "ec-amber"),
                     (f"📉 引擎 B：黃金分割共振 TOP {top_n}", "季線上揚回測 Fib 0.5/0.618＋RSI 勾頭", rb, "ec-green"),
                     (f"🚀 引擎 A：順勢突破 TOP {top_n}", "均線多頭突破，或 ST(10,3) 翻綠爆量站上季線", bo, "ec-blue")]
@@ -1398,6 +1389,16 @@ with t3:
 
     @st.fragment(run_every=30 if _is_open else None)
     def render_watchlist_live():
+    q_init = st.query_params.get("watch", "")
+    url_codes = [x.strip() for x in q_init.split(",") if x.strip()]
+    if "wcodes" not in st.session_state:
+        base_codes = load_watchlist_gh() if (GH_TOKEN and GH_REPO) else ["2330", "2303"]
+        if url_codes:
+            st.session_state["wcodes"] = list(dict.fromkeys(url_codes + base_codes))[:20]
+            st.session_state["focus_code"] = url_codes[0]
+        else:
+            st.session_state["wcodes"] = base_codes
+
         live, live_ts = get_live(tuple(st.session_state["wcodes"]))
         if True:
             if live:
