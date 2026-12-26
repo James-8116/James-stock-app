@@ -518,7 +518,7 @@ def render_chart(df, title):
                 sell_reasons.append(f"到期({R['max_hold']}日)")
 
             if sell_reasons and (not sx or idx - ds.index(sx[-1]) >= gap_min):
-                sx.append(ds[idx]); sy.append(cur_h * 1.018); stxt.append(f"{' '.join(sell_reasons)} {cur_c:.1f}")
+                sx.append(ds[idx]); sy.append(cur_h * 1.018); stxt.append(f"{' '.join(sell_reasons)} {cur_h:.1f}")
                 holding = False
 
     if bx:
