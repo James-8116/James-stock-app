@@ -878,14 +878,7 @@ def build_stock_reply_card(s, in_watchlist=False):
         ], paddingAll="16px"),
         "footer": BOX([
             wl_btn,
-            {
-                "type": "button", "style": "primary", "color": "#2563EB", "height": "sm",
-                "action": {
-                    "type": "uri",
-                    "label": "📈 看 K 線圖",
-                "uri": "https://" + "james-stockapp" + ".streamlit.app/?watch=" + str(sid)
-                }
-            }
+            msg_btn("📋 掃描自選股", "掃描自選股", style="primary", color="#2563EB")
         ], "horizontal", spacing="sm", paddingAll="12px"),
     }
     return {"type": "flex", "altText": f"{sid} {s['name']} 三引擎診斷報告", "contents": bubble}
