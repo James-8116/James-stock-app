@@ -861,10 +861,19 @@ def build_stock_reply_card(s, in_watchlist=False):
             cond(3, "實體飽滿紅K防隔日沖 (漲幅1.8~9%)"),
             cond(4, f"突破20日高 {ft(s['break_lvl'])} ＋ 出量 ({s['vol_ratio']:.1f}x)"),
         ], paddingAll="16px"),
-        "footer": BOX([wl_btn, msg_btn("📋 掃描自選股", "掃描", style="secondary")], "horizontal", spacing="sm", paddingAll="12px"),
+        "footer": BOX([
+            wl_btn,
+            {
+                "type": "button", "style": "primary", "color": "#2563EB", "height": "sm",
+                "action": {
+                    "type": "uri",
+                    "label": "📈 看 K 線圖",
+                    "uri": f"{os.environ.get('STREAMLIT_APP_URL', 'https://streamlit.app')}/?watch={sid}"
+                }
+            }
+        ], "horizontal", spacing="sm", paddingAll="12px"),
     }
     return {"type": "flex", "altText": f"{sid} {s['name']} 三引擎診斷報告", "contents": bubble}
-
 
 def _batch_realtime_quotes(stock_ids):
     """一次向證交所 MIS 查詢多檔即時報價，避免逐檔建立連線被限流"""
