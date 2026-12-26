@@ -425,6 +425,41 @@ def detect_sell(df):
 
 
 # ================= 資料來源 =================
+def is_tw_trading_day(tw_now):
+    """免維護自動判斷台股今日是否開盤（涵蓋週末、春節、國定連假與颱風假）"""
+    if tw_now.weekday() >= 5:
+        return False
+    today_str = tw_now.strftime("%Y-%m-%d")
+
+    # 1. 優先向證交所 MIS 查詢大盤最新交易日期（平日 09:00 後最準確）
+    try:
+        s = requests.Session()
+        base = "https://mis.twse." + "com.tw/stock/"
+        s.get(base + "fibest.jsp", headers=HDR, timeout=4)
+        r = s.get(base + "api/getStockInfo.jsp?ex_ch=tse_t00.tw&json=1&delay=0", headers=HDR, timeout=4).json()
+        if r.get("msgArray"):
+            d = str(r["msgArray"][0].get("d", ""))
+            if len(d) == 8:
+                mis_date = f"{d[:4]}-{d[4:6]}-{d[6:8]}"
+                # 若現在已過開盤時間 (09:05)，但 MIS 報價日期仍不是今天，代表今日休市
+                if tw_now.time() >= dtime(9, 5):
+                    return mis_date == today_str
+    except Exception as e:
+        print(f"MIS 交易日檢查略過：{e}")
+
+    # 2. 備援：檢查 Yahoo Finance 加權指數近 5 日是否包含今日（適用盤後 14:00 後）
+    if tw_now.time() >= dtime(14, 0):
+        try:
+            df = yf.download("^TWII", period="5d", progress=False)
+            if not df.empty:
+                last_dt = df.index[-1].strftime("%Y-%m-%d")
+                return last_dt == today_str
+        except Exception:
+            pass
+
+    return True
+
+
 def get_twii(lb=60):
     """加權指數 (^TWII)：證交所 MIS 即時行情（失敗改用 Yahoo）＋季線多空狀態"""
     try:
@@ -1164,6 +1199,16 @@ def alert_main():
             except Exception as e:
                 print("同步雲端 alert_state 失敗：", e)
 def main():
+    tw_now = datetime.now(TW_TZ)
+    is_manual = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+    if not is_manual:
+        if tw_now.time() < dtime(8, 50):
+            print(f"排程延遲至凌晨時段（{tw_now:%H:%M}），略過推播")
+            return
+        if not is_tw_trading_day(tw_now):
+            print(f"今日為台股休市日（{tw_now:%Y/%m/%d}），略過推播")
+            return
+
     twii = get_twii(60)
     is_bear = bool(twii and twii["close"] < twii["ma60"])
     smap = get_stocks()
