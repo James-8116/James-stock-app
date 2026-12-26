@@ -503,7 +503,7 @@ def render_chart(df, title):
         s = detect_sell(sl, rsi_all.iloc[off + idx])
 
         if not holding and b and (not bx or idx - ds.index(bx[-1]) >= gap_min):
-            bx.append(ds[idx]); by.append(cur_l * 0.982); bt.append(" ".join(b))
+            bx.append(ds[idx]); by.append(cur_l * 0.982); bt.append(f"{' '.join(b)} {cur_c:.1f}")
             holding, entry_p, entry_idx, peak_p = True, cur_c, idx, cur_c
         elif holding:
             peak_p = max(peak_p, cur_h)
@@ -518,7 +518,7 @@ def render_chart(df, title):
                 sell_reasons.append(f"到期({R['max_hold']}日)")
 
             if sell_reasons and (not sx or idx - ds.index(sx[-1]) >= gap_min):
-                sx.append(ds[idx]); sy.append(cur_h * 1.018); stxt.append(" ".join(sell_reasons))
+                sx.append(ds[idx]); sy.append(cur_h * 1.018); stxt.append(f"{' '.join(sell_reasons)} {cur_c:.1f}")
                 holding = False
 
     if bx:
