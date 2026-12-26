@@ -1389,16 +1389,15 @@ with t3:
 
     @st.fragment(run_every=30 if _is_open else None)
     def render_watchlist_live():
-    q_init = st.query_params.get("watch", "")
-    url_codes = [x.strip() for x in q_init.split(",") if x.strip()]
-    if "wcodes" not in st.session_state:
-        base_codes = load_watchlist_gh() if (GH_TOKEN and GH_REPO) else ["2330", "2303"]
-        if url_codes:
-            st.session_state["wcodes"] = list(dict.fromkeys(url_codes + base_codes))[:20]
-            st.session_state["focus_code"] = url_codes[0]
-        else:
-            st.session_state["wcodes"] = base_codes
-
+        q_init = st.query_params.get("watch", "")
+        url_codes = [x.strip() for x in q_init.split(",") if x.strip()]
+        if "wcodes" not in st.session_state:
+            base_codes = load_watchlist_gh() if (GH_TOKEN and GH_REPO) else ["2330", "2303"]
+            if url_codes:
+                st.session_state["wcodes"] = list(dict.fromkeys(url_codes + base_codes))[:20]
+                st.session_state["focus_code"] = url_codes[0]
+            else:
+                st.session_state["wcodes"] = base_codes
         live, live_ts = get_live(tuple(st.session_state["wcodes"]))
         if True:
             if live:
