@@ -833,7 +833,7 @@ def build_stock_reply_card(s, in_watchlist=False):
             "type": "image",
             "url": chart_img_url,
             "size": "full",
-            "aspectRatio": "16:10",
+            "aspectRatio": "4:3",
             "aspectMode": "cover",
             "action": {
                 "type": "uri",
@@ -1296,7 +1296,8 @@ def serve_stock_chart(sid):
                 df = tmp
                 break
 
-    fig, ax = plt.subplots(figsize=(8.8, 5.5), dpi=130)
+    # 專為手機直向螢幕設定 4:3 比例與大字體
+    fig, ax = plt.subplots(figsize=(7.2, 5.4), dpi=140)
     fig.patch.set_facecolor("#0F172A")
     ax.set_facecolor("#0F172A")
 
@@ -1304,71 +1305,98 @@ def serve_stock_chart(sid):
         ax.text(0.5, 0.5, f"{sid} No Data", color="white", ha="center", va="center", fontsize=16)
         ax.axis("off")
     else:
-        sub = df.iloc[-75:].copy().reset_index(drop=True)
+        # 手機版聚焦近 45 個交易日，K 棒實體放大 1.7 倍更清晰
+        sub = df.iloc[-45:].copy().reset_index(drop=True)
         x = np.arange(len(sub))
         o, h, l, c = sub["Open"].values, sub["High"].values, sub["Low"].values, sub["Close"].values
 
         for i in range(len(sub)):
             col = "#EF4444" if c[i] >= o[i] else "#10B981"
-            ax.plot([x[i], x[i]], [l[i], h[i]], color=col, linewidth=1.1, zorder=2)
-            bot, height = min(o[i], c[i]), max(abs(c[i] - o[i]), (h.max() - l.min()) * 0.004)
-            ax.add_patch(plt.Rectangle((x[i] - 0.32, bot), 0.64, height, color=col, zorder=3))
+            ax.plot([x[i], x[i]], [l[i], h[i]], color=col, linewidth=1.5, zorder=2)
+            bot, height = min(o[i], c[i]), max(abs(c[i] - o[i]), (h.max() - l.min()) * 0.005)
+            ax.add_patch(plt.Rectangle((x[i] - 0.35, bot), 0.70, height, color=col, zorder=3))
 
+        # 月線 (20MA) & 季線 (60MA) 加粗
         ma20 = df["Close"].rolling(20).mean().iloc[-len(sub):].values
         ma60 = df["Close"].rolling(60).mean().iloc[-len(sub):].values
-        ax.plot(x, ma20, color="#F59E0B", linewidth=1.2, alpha=0.85, label="20MA")
-        ax.plot(x, ma60, color="#38BDF8", linewidth=1.4, alpha=0.9, label="60MA")
+        ax.plot(x, ma20, color="#F59E0B", linewidth=1.8, alpha=0.9, label="20MA")
+        ax.plot(x, ma60, color="#38BDF8", linewidth=2.0, alpha=0.95, label="60MA")
 
+        # 黃金分割（僅顯示落在畫面價格範圍內的關卡，字體放大至 9pt）
         hi_w, lo_w = float(df["High"].iloc[-120:].max()), float(df["Low"].iloc[-120:].min())
         rng = hi_w - lo_w
+        y_min_v, y_max_v = float(l.min()), float(h.max())
         if rng > 0:
-            for ratio, col, lbl in [(0.5, "#60A5FA", "Fib 0.5"), (0.618, "#F472B6", "Fib 0.618"), (0.786, "#94A3B8", "Fib 0.786")]:
+            for ratio, col, lbl in [(0.5, "#60A5FA", "0.5"), (0.618, "#F472B6", "0.618"), (0.786, "#94A3B8", "0.786")]:
                 lvl = hi_w - rng * ratio
-                if lo_w * 0.9 <= lvl <= hi_w * 1.05:
-                    ax.axhline(lvl, color=col, linestyle="--", linewidth=0.9, alpha=0.65)
-                    ax.text(len(sub) - 0.5, lvl, f" {lbl}: {lvl:.1f}", color=col, fontsize=7.5, va="center")
+                if y_min_v * 0.96 <= lvl <= y_max_v * 1.04:
+                    ax.axhline(lvl, color=col, linestyle="--", linewidth=1.1, alpha=0.7)
+                    ax.text(len(sub) - 0.3, lvl, f" {lbl}: {lvl:.1f}", color=col, fontsize=8.8, fontweight="bold", va="center")
 
+        # SuperTrend 階梯支撐壓力加粗
         if "calc_supertrend" in globals():
             st_line, st_dir = calc_supertrend(df)
             st_v = st_line.iloc[-len(sub):].values
             st_d = st_dir.iloc[-len(sub):].values
-            up_y = np.where(st_d == 1, st_v, np.nan)
-            dn_y = np.where(st_d == -1, st_v, np.nan)
-            ax.plot(x, up_y, color="#22C55E", linewidth=1.6, label="ST Support")
-            ax.plot(x, dn_y, color="#F43F5E", linestyle="--", linewidth=1.4, label="ST Resist")
+            ax.plot(x, np.where(st_d == 1, st_v, np.nan), color="#22C55E", linewidth=2.2, label="ST Support")
+            ax.plot(x, np.where(st_d == -1, st_v, np.nan), color="#F43F5E", linestyle="--", linewidth=2.0, label="ST Resist")
 
+        # 大浪波浪折線
         if "_zigzag" in globals():
             pivots, _, _, _ = _zigzag(df.iloc[-140:], 0.08)
             offset = len(df) - len(sub)
             px = [p[1] + (len(df) - 140) - offset for p in pivots if (p[1] + len(df) - 140) >= offset]
             py = [p[2] for p in pivots if (p[1] + len(df) - 140) >= offset]
             if len(px) >= 2:
-                ax.plot(px, py, color="#FBBF24", linestyle=":", linewidth=1.5, alpha=0.9)
+                ax.plot(px, py, color="#FBBF24", linestyle=":", linewidth=2.0, alpha=0.95)
 
+        # 手機極簡清晰標註：畫出所有三角箭頭，但僅標註「最新買點」與「最新賣點」大字價位
         if "detect_chart_patterns" in globals():
+            buy_pts, sell_pts = [], []
             for i in range(max(20, len(df) - len(sub)), len(df)):
                 idx = i - (len(df) - len(sub))
                 b_tags, s_tags = detect_chart_patterns(df.iloc[:i + 1])
                 if b_tags:
-                    ax.scatter(idx, l[idx] * 0.985, marker="^", color="#EF4444", s=65, zorder=5)
-                    txt = f"{b_tags[0] if has_zh else 'BUY'} {l[idx]:.1f}"
-                    ax.text(idx, l[idx] * 0.972, txt, color="#FCA5A5", fontsize=7.5, ha="center", va="top", fontweight="bold")
+                    ax.scatter(idx, l[idx] * 0.985, marker="^", color="#EF4444", s=75, zorder=5)
+                    buy_pts.append((idx, l[idx], b_tags[0]))
                 elif s_tags:
-                    ax.scatter(idx, h[idx] * 1.015, marker="v", color="#10B981", s=65, zorder=5)
-                    txt = f"{s_tags[0] if has_zh else 'SELL'} {h[idx]:.1f}"
-                    ax.text(idx, h[idx] * 1.025, txt, color="#6EE7B7", fontsize=7.5, ha="center", va="bottom", fontweight="bold")
+                    ax.scatter(idx, h[idx] * 1.015, marker="v", color="#10B981", s=75, zorder=5)
+                    sell_pts.append((idx, h[idx], s_tags[0]))
 
-        ax.set_title(f"{sid} Strategy Chart (75D)", color="#F8FAFC", fontsize=11, fontweight="bold", loc="left", pad=8)
-        ax.tick_params(colors="#94A3B8", labelsize=8)
-        ax.grid(True, color="#1E293B", linestyle="-", linewidth=0.6)
+            if buy_pts:
+                bi, bl, btag = buy_pts[-1]
+                lbl_b = f"▲ {btag if has_zh else 'BUY'} {bl:.1f}"
+                ax.text(bi, bl * 0.972, lbl_b, color="#FCA5A5", fontsize=9.5, ha="center", va="top", fontweight="bold",
+                        bbox=dict(boxstyle="round,pad=0.2", facecolor="#450A0A", edgecolor="#EF4444", alpha=0.85))
+            if sell_pts:
+                si, sh, stag = sell_pts[-1]
+                lbl_s = f"▼ {stag if has_zh else 'SELL'} {sh:.1f}"
+                ax.text(si, sh * 1.028, lbl_s, color="#6EE7B7", fontsize=9.5, ha="center", va="bottom", fontweight="bold",
+                        bbox=dict(boxstyle="round,pad=0.2", facecolor="#064E3B", edgecolor="#10B981", alpha=0.85))
+
+        # X 軸 5 個清晰日期刻度
+        raw_dates = df.index[-len(sub):]
+        tick_pos = np.linspace(0, len(sub) - 1, 5, dtype=int)
+        tick_lbls = [d.strftime("%m/%d") if hasattr(d, "strftime") else str(d)[5:10] for d in raw_dates[tick_pos]]
+        ax.set_xticks(tick_pos)
+        ax.set_xticklabels(tick_lbls)
+
+        # 上下留出 14% 空間，確保大字標籤框不被邊框切到
+        pad_y = (y_max_v - y_min_v) * 0.14
+        ax.set_ylim(y_min_v - pad_y, y_max_v + pad_y)
+        ax.set_xlim(-1.5, len(sub) + 7.5)
+
+        ax.set_title(f"{sid} Strategy (45D)", color="#F8FAFC", fontsize=12, fontweight="bold", loc="left", pad=8)
+        ax.legend(loc="upper left", frameon=False, labelcolor="#CBD5E1", fontsize=8.5, ncol=4)
+        ax.tick_params(colors="#CBD5E1", labelsize=9.5)
+        ax.grid(True, color="#1E293B", linestyle="-", linewidth=0.7)
         for sp in ("top", "right"):
             ax.spines[sp].set_visible(False)
         for sp in ("bottom", "left"):
             ax.spines[sp].set_color("#334155")
-        ax.set_xlim(-1, len(sub) + 8)
 
     buf = io.BytesIO()
-    plt.tight_layout(pad=0.6)
+    plt.tight_layout(pad=0.5)
     plt.savefig(buf, format="png", facecolor=fig.get_facecolor())
     plt.close(fig)
     buf.seek(0)
