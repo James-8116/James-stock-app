@@ -868,7 +868,7 @@ def build_stock_reply_card(s, in_watchlist=False):
                 "action": {
                     "type": "uri",
                     "label": "📈 看 K 線圖",
-                    "uri": f"{os.environ.get('STREAMLIT_APP_URL', 'https://streamlit.app')}/?watch={sid}"
+                "uri": "https://" + "james-stockapp" + ".streamlit.app/?watch=" + str(sid)
                 }
             }
         ], "horizontal", spacing="sm", paddingAll="12px"),
