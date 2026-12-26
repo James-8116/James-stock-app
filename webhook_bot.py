@@ -835,7 +835,7 @@ def build_stock_reply_card(s, in_watchlist=False):
               "sm", color="#FFFFFF", weight="bold", margin="xs", wrap=True),
             T(f"🟡 出一半：{ft((float(''.join(c for c in str(low_str) if c in '0123456789.')) + float(''.join(c for c in str(high_str) if c in '0123456789.'))) / 2)}元（先落袋一半、餘抱目標）",
               "sm", color="#FDE047", weight="bold", margin="xs", wrap=True),
-                *([T(s["action_summary"], "sm", color="#FCA5A5", weight="bold", margin="sm", wrap=True)] if "警示" in str(s.get("action_summary", "")) else []),
+                *([T(f"{s['action_summary']}（參考停利/減碼價：{high_str}元）", "sm", color="#FCA5A5", weight="bold", margin="sm", wrap=True)] if "警示" in str(s.get("action_summary", "")) else []),
         ], backgroundColor=header_bg, paddingAll="16px"),
         "body": BOX([
             T(f"🏦 {inst_text}", color=inst_color, weight="bold"),
