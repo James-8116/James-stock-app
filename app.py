@@ -1258,13 +1258,15 @@ with t1:
             for x in grp:
                 charts[x["_lbl"]] = (x["_df"], f"{x['_lbl']} — {x['現價']}")
 
-        if "wcodes" not in st.session_state:
-            if GH_TOKEN and GH_REPO:
-                st.session_state["wcodes"] = load_watchlist_gh()
-            else:
-                q_init = st.query_params.get("watch", "")
-                st.session_state["wcodes"] = [x.strip() for x in q_init.split(",") if x.strip().isdigit()] if q_init else ["2330", "2303"]
-
+    q_init = st.query_params.get("watch", "")
+    url_codes = [x.strip() for x in q_init.split(",") if x.strip()]
+    if "wcodes" not in st.session_state:
+        base_codes = load_watchlist_gh() if (GH_TOKEN and GH_REPO) else ["2330", "2303"]
+        if url_codes:
+            st.session_state["wcodes"] = list(dict.fromkeys(url_codes + base_codes))[:20]
+            st.session_state["focus_code"] = url_codes[0]
+        else:
+            st.session_state["wcodes"] = base_codes
         sections = [(f"🧲 引擎 C：超跌止跌低接 TOP {top_n}", "半年線/年線/Fib 0.786 支撐＋站上 5 日線＋RSI 勾頭", lb, "ec-amber"),
                     (f"📉 引擎 B：黃金分割共振 TOP {top_n}", "季線上揚回測 Fib 0.5/0.618＋RSI 勾頭", rb, "ec-green"),
                     (f"🚀 引擎 A：順勢突破 TOP {top_n}", "均線多頭突破，或 ST(10,3) 翻綠爆量站上季線", bo, "ec-blue")]
@@ -1518,6 +1520,12 @@ with t3:
 
         if wcharts:
             st.divider()
+            focus_c = st.session_state.pop("focus_code", None)
+            if focus_c:
+                matched = next((r["股票"] for r in rows if r["股票"].startswith(focus_c)), None)
+                if matched:
+                    st.session_state["wl_chart_lbl"] = matched
+
             target_lbl = st.session_state.get("wl_chart_lbl")
             if target_lbl not in wcharts:
                 target_lbl = rows[0]["股票"]
