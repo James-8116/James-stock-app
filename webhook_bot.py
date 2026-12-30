@@ -1302,11 +1302,19 @@ def serve_stock_chart(sid):
     plt.rcParams["axes.unicode_minus"] = False
 
     sid = re.sub(r"[^0-9A-Za-z]", "", sid)
-    df = _load_df(sid)
+    df = None
+    for suf in (".TW", ".TWO"):
+        tmp = yf.download(f"{sid}{suf}", period="1y", progress=False)
+        if not tmp.empty:
+            if isinstance(tmp.columns, pd.MultiIndex):
+                tmp.columns = tmp.columns.get_level_values(0)
+            df = tmp
+            break
     if df is not None and not df.empty:
         rt = fetch_realtime_quote(sid)
         if rt and rt.get("price"):
             df = _merge_live(df, rt)
+
 
     # 專為手機直向螢幕設定 4:3 比例與大字體
     fig, ax = plt.subplots(figsize=(7.2, 5.4), dpi=140)
