@@ -701,8 +701,10 @@ def build_box(title, color, items):
             *([T(pat, "xs", color="#7C3AED", weight="bold", margin="xs", wrap=True)] if pat else []),
             T(f"買點: {x['buy']} ｜ 停利: {x['sell']}", "xs", color="#334155", margin="xs", wrap=True),
             T(f"防守: {x['stop']} ｜ {x['note']} {inst}".strip(), "xs", color="#64748B", margin="xs", wrap=True),
-        ], margin="md", paddingAll="8px", backgroundColor="#F8FAFC", cornerRadius="6px"))
+        ], margin="md", paddingAll="8px", backgroundColor="#F8FAFC", cornerRadius="6px",
+           action={"type": "message", "label": f"查詢 {x['id']}", "text": x["id"]}))
     return BOX(rows, margin="md")
+
 
 def build_payload(twii, is_bear, bo, rb, lb, session_tag="📊盤後總結"):
     now = datetime.now(TW_TZ).strftime("%Y/%m/%d %H:%M")
@@ -726,7 +728,6 @@ def build_payload(twii, is_bear, bo, rb, lb, session_tag="📊盤後總結"):
         if items:
             body += [{"type": "separator", "margin": "md"}, build_box(f"{title} ({len(items)}檔)", col, items)]
 
-    # 收集本次推播所有不重複代號，製作一鍵全部匯入按鈕
     all_codes = list(dict.fromkeys([x["id"] for x in (bo + rb + lb)]))
     footer_btns = []
     if all_codes:
@@ -742,12 +743,12 @@ def build_payload(twii, is_bear, bo, rb, lb, session_tag="📊盤後總結"):
     bubble = {
         "type": "bubble", "size": "mega",
         "header": BOX([T(f"📊 台股 AI 三引擎選股｜{session_tag}", "md", weight="bold", color="#FFFFFF", adjustMode="shrink-to-fit"),
-                       T(f"推播時間：{now}", "xs", color="#E2E8F0", margin="xs")],
+                       T(f"推播時間：{now}（點擊個股看診斷圖）", "xs", color="#E2E8F0", margin="xs")],
                       backgroundColor="#991B1B" if is_bear else "#1E3A8A", paddingAll="14px"),
         "body": BOX(body),
         "footer": BOX(footer_btns, spacing="sm"),
     }
-    return {"to": LINE_USER_ID, "messages": [{"type": "flex", "altText": f"📊 台股 AI 三引擎盤後訊號 ({now})", "contents": bubble}]}
+    return {"to": LINE_USER_ID, "messages": [{"type": "flex", "altText": f"📊 台股 AI 三引擎訊號 ({now})", "contents": bubble}]}
 
 
 # ================= 盤中即時買賣訊號推播（執行：python scanner_bot.py alert）=================
@@ -1198,6 +1199,51 @@ def alert_main():
                              json=payload, timeout=8)
             except Exception as e:
                 print("同步雲端 alert_state 失敗：", e)
+def _update_market_live(mdata):
+    """用證交所/櫃買 OpenAPI 盤中即時成交價與成交量，批次更新全市場日K的最後一根"""
+    now = now_tw()
+    if now.weekday() >= 5 or not (dtime(9, 0) <= now.time() <= dtime(13, 35)):
+        return mdata
+    today_str = now.strftime("%Y-%m-%d")
+    vf = volume_factor(now)
+    live_map = {}
+
+    for url, suf, kc, kp, ko, kh, kl, kv in [
+        ("https://openapi.twse." + "com.tw/v1/exchangeReport/STOCK_DAY_ALL", ".TW", "Code", "ClosingPrice", "OpeningPrice", "HighestPrice", "LowestPrice", "TradeVolume"),
+        ("https://www.tpex." + "org.tw/openapi/v1/tpex_mainboard_quotes", ".TWO", "SecuritiesCompanyCode", "Close", "Open", "High", "Low", "TradingShares"),
+    ]:
+        try:
+            r = requests.get(url, headers=HDR, timeout=8)
+            if r.status_code == 200:
+                for row in r.json():
+                    c = str(row.get(kc, "")).strip()
+                    p_str = str(row.get(kp, "")).replace(",", "").strip()
+                    if c and p_str and p_str not in ("-", "--", "---", ""):
+                        try:
+                            p = float(p_str)
+                            if p > 0:
+                                g = lambda k: float(str(row.get(k, "")).replace(",", "")) if str(row.get(k, "")).replace(",", "").strip() not in ("", "-", "--", "---") else p
+                                v_raw = str(row.get(kv, "")).replace(",", "").strip()
+                                v = float(v_raw) if v_raw.isdigit() else 0
+                                live_map[c + suf] = {"price": p, "yesterday": None, "open": g(ko), "high": g(kh), "low": g(kl), "volume": v, "date": today_str}
+                        except Exception:
+                            pass
+        except Exception as e:
+            print(f"全市場即時報價略過 ({suf}): {e}")
+
+    updated = 0
+    for tk, q in live_map.items():
+        if tk in mdata:
+            try:
+                mdata[tk]["Volume"] = mdata[tk]["Volume"].astype(float)
+                mdata[tk] = merge_live(mdata[tk], q, vf)
+                updated += 1
+            except Exception:
+                pass
+    print(f"已更新全市場盤中報價：{updated} 檔")
+    return mdata
+
+
 def main():
     tw_now = datetime.now(TW_TZ)
     is_manual = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
@@ -1208,31 +1254,41 @@ def main():
         if not is_tw_trading_day(tw_now):
             print(f"今日為台股休市日（{tw_now:%Y/%m/%d}），略過推播")
             return
+        if tw_now.time() > dtime(13, 35) and tw_now.hour < 18:
+            print("盤後 13:35 ~ 18:00 之間略過（等待 18:00 盤後完整總結）")
+            return
 
     twii = get_twii(60)
     is_bear = bool(twii and twii["close"] < twii["ma60"])
     smap = get_stocks()
     if not smap:
         print("無法取得科技股清單，結束執行")
-        sys.exit(1)  # 讓 GitHub Actions 顯示失敗（紅燈＋通知信），不要靜悄悄地綠燈收場
+        sys.exit(1)
+
     mdata = download_all(list(smap.keys()))
+    mdata = _update_market_live(mdata)
+
     groups = [[], [], []]
     for t, df in mdata.items():
         try:
             hits = scan_stock(df, smap[t], is_bear)
-        except Exception as e:  # 單一股票資料異常只略過該檔，不讓整次掃描中斷
+        except Exception as e:
             print(f"{t} 掃描失敗：{e}")
             continue
         for g, hit in zip(groups, hits):
             if hit:
                 g.append(hit)
+
     bo, rb, lb = pick_top(groups, is_bear)
     tw_now = datetime.now(TW_TZ)
     is_intraday = (tw_now.hour < 13) or (tw_now.hour == 13 and tw_now.minute <= 35)
     session_tag = "⚡盤中快報" if is_intraday else "📊盤後總結"
+    new_all_ids = list(dict.fromkeys([x["id"] for x in (bo + rb + lb)]))
 
-    # 同步寫入 GitHub daily_picks.json，讓網頁看板「匯入精選」隨時抓到最新名單
-    if GH_TOKEN and GH_REPO and (bo or rb or lb):
+    prev_ids = load_daily_picks()
+    has_changed = (new_all_ids != prev_ids)
+
+    if GH_TOKEN and GH_REPO and new_all_ids and (has_changed or not is_intraday):
         try:
             url = f"{GH_API_BASE}{GH_REPO}/contents/daily_picks.json"
             hdr = {"Authorization": f"token {GH_TOKEN}", "Accept": "application/vnd.github.v3+json"}
@@ -1244,7 +1300,7 @@ def main():
                 "A": [x["id"] for x in bo],
                 "B": [x["id"] for x in rb],
                 "C": [x["id"] for x in lb],
-                "all_ids": list(dict.fromkeys([x["id"] for x in (bo + rb + lb)])),
+                "all_ids": new_all_ids,
             }
             payload = {
                 "message": f"Update daily_picks ({tw_now.strftime('%Y-%m-%d %H:%M')})",
@@ -1256,12 +1312,18 @@ def main():
         except Exception as e:
             print(f"同步 daily_picks.json 失敗: {e}")
 
-    if not LINE_TOKEN or not LINE_USER_ID or not (bo or rb or lb):
+    if not LINE_TOKEN or not LINE_USER_ID or not new_all_ids:
         print("無符合條件之標的或未設定 LINE 環境變數")
         return
+
+    if is_intraday and not is_manual and not has_changed:
+        print("盤中精選名單與上次相同，略過重複推播以節省 LINE 額度")
+        return
+
     resp = requests.post(LINE_PUSH_URL, headers={"Content-Type": "application/json", "Authorization": f"Bearer {LINE_TOKEN}"},
                          json=build_payload(twii, is_bear, bo, rb, lb, session_tag), timeout=15)
     print("LINE Push Status:", resp.status_code, resp.text)
+
 
 if __name__ == "__main__":
     alert_main() if sys.argv[1:2] == ["alert"] else main()
