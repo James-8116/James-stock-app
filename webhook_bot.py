@@ -1476,6 +1476,30 @@ def callback():
             threading.Thread(target=_process_event, args=(ev,), daemon=True).start()
     return "OK"
 
+_LAST_SCAN_TS = 0.0
+
+@app.route("/cron/scan", methods=["GET", "POST"])
+def cron_trigger_scan():
+    global _LAST_SCAN_TS
+    if request.args.get("key") != "james2026scan":
+        return "Forbidden", 403
+
+    tw_now = now_tw()
+    t = tw_now.time()
+    is_weekday = tw_now.weekday() < 5
+    in_session = is_weekday and ((dtime(9, 0) <= t <= dtime(13, 35)) or (dtime(18, 0) <= t <= dtime(18, 5)))
+    if not in_session:
+        return f"OK (Wakeup only at {tw_now:%H:%M})", 200
+
+    # 控制間隔：距離上次觸發至少滿 7 分鐘（420 秒）才執行，節省 GitHub Actions 額度
+    now_ts = time.time()
+    if now_ts - _LAST_SCAN_TS < 410:
+        return f"OK (Cooldown, next in {int(420 - (now_ts - _LAST_SCAN_TS))}s)", 200
+
+    ok, msg = trigger_github_workflow("daily_scan.yml")
+    if ok:
+        _LAST_SCAN_TS = now_ts
+    return f"Triggered: {ok} - {msg}", (200 if ok else 500)
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)))
