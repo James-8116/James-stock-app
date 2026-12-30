@@ -1172,7 +1172,7 @@ def setup_rich_menu():
 
         img = Image.new("RGB", (1200, 810), (44, 53, 69))
         draw = ImageDraw.Draw(img)
-        font_path = _get_cjk_font()
+        font_path = next((p for p in ("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc", "/usr/share/fonts/truetype/noto/NotoSansCJK-Bold.ttc", "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc") if os.path.exists(p)), None)
         font_lg = ImageFont.truetype(font_path, 52) if (font_path and os.path.exists(font_path)) else ImageFont.load_default()
         font_sm = ImageFont.truetype(font_path, 28) if (font_path and os.path.exists(font_path)) else ImageFont.load_default()
 
