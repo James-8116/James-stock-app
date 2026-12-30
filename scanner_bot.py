@@ -647,16 +647,20 @@ def scan_stock(df, info, is_bear, min_vol=None, min_price=None):
                  "stop": f"收盤破 {ft(max(f7, cc * STOP_M))} ({STOP_TXT})", "note": sig_b,
                  "sk": pbonus + (100 if conf else 0) + (55 - rsi)}
 
-    # 引擎 C：高勝率左側超跌低接（含波浪C浪止跌、島狀反轉獨立入選，放寬空頭限制）
+    # 引擎 C：低成本底部轉折＋左側超跌低接（站上5日線＋低檔RSI＋量增或法人買超，免等月線）
     if sw > 0:
         n120 = near(m120, 0.04)
         n240 = m240 is not None and not pd.isna(m240) and near(m240, 0.04)
         nf7 = near(f7, 0.035)
         right_turn = (cc >= m5 * 0.99 or cc > co) and rsi >= prsi * 0.98
-        cond_c_wave = any(k in pstr for k in ("🌊C浪止跌", "島狀反轉")) and cc > co and rsi <= 58 and b20 <= 0.08
+        # 低成本波浪/缺口轉折：站上5日線收紅 + RSI<=48低檔 + (出量1.2x 或 法人買超)
+        has_wave_or_gap = any(k in pstr for k in ("🌊C浪止跌", "島狀反轉", "🔨破底翻", "🔥多頭吞噬"))
+        inst_ok = (inst_5d(info["id"]) > 0) if FINMIND_TOKEN else True
+        cond_c_wave = has_wave_or_gap and cc >= m5 * 0.995 and cc > co and rsi <= 48 and (vr >= 1.20 or inst_ok)
         rsi_lim = (R["c_rsi_bear"] + 6) if is_bear else (R["c_rsi"] + 5)
         if ((n120 or n240 or nf7) and (rsi <= rsi_lim or b20 <= -(R["c_bias"] * 0.85)) and right_turn) or cond_c_wave:
-            stag = "🌊C浪止跌" if "🌊C浪止跌" in pstr else ("島狀反轉" if "島狀反轉" in pstr else ("🧲年線" if n240 else ("🧲半年線" if n120 else "🧲Fib786")))
+            stag = next((k for k in ("🌊C浪止跌", "島狀反轉", "🔨破底翻", "🔥多頭吞噬") if k in pstr),
+                        "🧲年線" if n240 else ("🧲半年線" if n120 else "🧲Fib786"))
             c_ = {**base, "buy": f"{ft(cc * 0.985)}~{ft(cc)}", "sell": f"{tgt_txt}｜{lock}",
                   "stop": f"收盤破 {ft(cc * STOP_M)} ({STOP_TXT})", "note": f"{stag}/RSI{rsi:.0f}", "sk": pbonus * 2 + (45 - rsi)}
     return a, b, c_
