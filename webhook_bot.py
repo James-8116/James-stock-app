@@ -1244,6 +1244,98 @@ def handle_text(user_text, user_id):
     full = lambda pat: re.fullmatch(pat, user_text, re.IGNORECASE)
     if full(r"(建立選單|設定選單|richmenu)"):
         return say(setup_rich_menu())
+    if full(r"(大盤|大盤分析|加權|指數|twii)"):
+        try:
+            df_tw = yf.download("^TWII", period="6mo", progress=False)
+            if isinstance(df_tw.columns, pd.MultiIndex):
+                df_tw.columns = df_tw.columns.get_level_values(0)
+            df_tw = df_tw.dropna(subset=["Close"])
+            rt_tw = fetch_realtime_quote("t00")
+            cl = df_tw["Close"].astype(float)
+            cc = float(rt_tw["price"]) if (rt_tw and rt_tw.get("price")) else float(cl.iloc[-1])
+            pc = float(rt_tw["yesterday"]) if (rt_tw and rt_tw.get("yesterday")) else float(cl.iloc[-2])
+            pct = (cc - pc) / pc * 100
+            m5 = float(cl.rolling(5).mean().iloc[-1])
+            m20 = float(cl.rolling(20).mean().iloc[-1])
+            m60 = float(cl.rolling(60).mean().iloc[-1])
+
+            diff = cl.diff()
+            gain = diff.clip(lower=0).ewm(alpha=1/14, min_periods=14, adjust=False).mean()
+            loss = (-diff.clip(upper=0)).ewm(alpha=1/14, min_periods=14, adjust=False).mean()
+            rsi_tw = float((100 - 100 / (1 + gain / loss)).iloc[-1])
+
+            h60, l60 = float(df_tw["High"].iloc[-60:].max()), float(df_tw["Low"].iloc[-60:].min())
+            pos_pct = (cc - l60) / max(h60 - l60, 1.0) * 100
+            is_bear = cc < m60
+            if not is_bear:
+                env = "🟢 多頭順風（站穩季線，順勢偏多操作）"
+                wave_desc = "多頭第 5 浪高檔震盪" if pos_pct >= 85 else ("多頭第 3 浪主升段" if cc >= m20 else "多頭第 2/4 浪回測支撐")
+            else:
+                env = "🚨 空頭防守（季線之下，嚴控持股 ≤ 3 成）"
+                wave_desc = "空頭 B 浪反彈（遇壓宜減碼）" if cc >= m5 else "空頭 C 浪修正（靜待底部止跌）"
+
+            return say(f"📊 台股加權指數即時分析\n"
+                       f"━━━━━━━━━━━━━━\n"
+                       f"• 最新點位：{cc:,.0f} ({pct:+.2f}%)\n"
+                       f"• 5日線：{m5:,.0f}（{'站上' if cc >= m5 else '跌破'}）\n"
+                       f"• 月線(20MA)：{m20:,.0f}（{'站上' if cc >= m20 else '跌破'}）\n"
+                       f"• 季線(60MA)：{m60:,.0f}（{'站上' if cc >= m60 else '跌破'}）\n"
+                       f"• 大盤 RSI(14)：{rsi_tw:.1f}（60日位階 {pos_pct:.0f}%）\n"
+                       f"• 波浪位階：🌊 {wave_desc}\n"
+                       f"━━━━━━━━━━━━━━\n"
+                       f"🎯 操作策略：{env}")
+        except Exception as e:
+            return say(f"大盤資料讀取失敗：{e}")
+
+    if full(r"(今日訊號|買賣訊號|訊號清單|今日買賣|signals)"):
+        today_str = now_tw().strftime("%Y-%m-%d")
+        hist = []
+        if GH_TOKEN and GH_REPO:
+            try:
+                r = requests.get(f"{GH_API_BASE}{GH_REPO}/contents/alert_state.json",
+                                 headers={"Authorization": f"token {GH_TOKEN}", "Accept": "application/vnd.github.v3+json"}, timeout=6)
+                if r.status_code == 200:
+                    st = json.loads(base64.b64decode(r.json()["content"]).decode("utf-8"))
+                    if st.get("date") == today_str:
+                        hist = st.get("history", [])
+            except Exception as e:
+                return say(f"讀取今日訊號失敗：{e}")
+        if not hist:
+            return say(f"📭 今日（{today_str}）盤中暫無觸發買賣訊號的個股紀錄。")
+
+        merged = {}
+        for h in hist:
+            parts = h.split("|")
+            if len(parts) >= 5:
+                c, nm, kd, px, tg = parts[0], parts[1], parts[2], parts[3], parts[4]
+                uid = (c, kd)
+                if uid not in merged:
+                    merged[uid] = {"code": c, "name": nm, "kind": kd, "px": px, "tags": []}
+                if tg not in merged[uid]["tags"]:
+                    merged[uid]["tags"].append(tg)
+
+        rows = []
+        for item in list(merged.values())[:20]:
+            is_b = item["kind"] == "buy"
+            act = {"type": "message", "label": item["code"], "text": item["code"]}
+            rows.append(BOX([
+                T(f"{'🟢買' if is_b else '🔴賣'} {item['code']} {item['name']}", "xs", weight="bold", color="#0F172A", flex=5, adjustMode="shrink-to-fit", action=act),
+                T(f"{'買' if is_b else '賣'}價 {item['px']}", "xs", weight="bold", color="#DC2626" if is_b else "#16A34A", flex=4, align="end", action=act),
+            ], "horizontal", alignItems="center", paddingTop="4px"))
+            rows.append(T(" / ".join(item["tags"]), "xxs", color="#B91C1C" if is_b else "#15803D", wrap=True, action=act))
+            rows.append({"type": "separator", "margin": "xs", "color": "#F1F5F9"})
+
+        rows.append(T("💡 點擊任一檔股票可直接查看 K 線診斷圖", "xxs", color="#64748B", align="center", margin="sm"))
+        bubble = {
+            "type": "bubble", "size": "mega",
+            "header": BOX([
+                T(f"🔔 今日盤中買賣訊號總覽 ({len(merged)}筆)", "md", weight="bold", color="#FFFFFF"),
+                T(f"日期：{today_str}（依觸發時間排序）", "xs", color="#E2E8F0", margin="xs")
+            ], backgroundColor="#7C2D12", paddingAll="14px"),
+            "body": BOX(rows, paddingAll="12px")
+        }
+        return {"type": "flex", "altText": f"🔔 今日盤中買賣訊號總覽 ({len(merged)}筆)", "contents": bubble}
+        
     if full(r"(狀態|選股狀態|排程|status)"):
         picks_info = "尚未取得雲端掃描紀錄"
         if GH_TOKEN and GH_REPO:
