@@ -1503,10 +1503,12 @@ def callback():
 
 _LAST_SCAN_TS = 0.0
 
+@app.route("/cron/scan/<secret_key>", methods=["GET", "POST", "HEAD"])
 @app.route("/cron/scan", methods=["GET", "POST", "HEAD"])
-def cron_trigger_scan():
+def cron_trigger_scan(secret_key=None):
     global _LAST_SCAN_TS
-    if request.args.get("key") != "james2026scan":
+    key = secret_key or request.args.get("key")
+    if key != "james2026scan":
         return "Forbidden", 403
 
     tw_now = now_tw()
