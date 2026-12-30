@@ -1172,9 +1172,19 @@ def setup_rich_menu():
 
         img = Image.new("RGB", (1200, 810), (44, 53, 69))
         draw = ImageDraw.Draw(img)
-        font_path = next((p for p in ("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc", "/usr/share/fonts/truetype/noto/NotoSansCJK-Bold.ttc", "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc") if os.path.exists(p)), None)
-        font_lg = ImageFont.truetype(font_path, 52) if (font_path and os.path.exists(font_path)) else ImageFont.load_default()
-        font_sm = ImageFont.truetype(font_path, 28) if (font_path and os.path.exists(font_path)) else ImageFont.load_default()
+        import glob
+        cjk_cands = glob.glob("/usr/share/fonts/**/*CJK*", recursive=True) + glob.glob("/usr/share/fonts/**/*NotoSans*", recursive=True) + glob.glob("/usr/share/fonts/**/*wqy*", recursive=True)
+        font_path = next((p for p in cjk_cands if p.endswith((".ttc", ".ttf", ".otf"))), None)
+        if not font_path:
+            font_path = "/tmp/NotoSansTC-Bold.otf"
+            if not os.path.exists(font_path):
+                f_url = "https://raw.githubusercontent." + "com/googlefonts/noto-cjk/main/Sans/OTF/TraditionalChinese/NotoSansCJKtc-Bold.otf"
+                r_f = requests.get(f_url, timeout=15)
+                if r_f.status_code == 200 and len(r_f.content) > 100000:
+                    with open(font_path, "wb") as f:
+                        f.write(r_f.content)
+        font_lg = ImageFont.truetype(font_path, 58) if os.path.exists(font_path) else ImageFont.load_default()
+        font_sm = ImageFont.truetype(font_path, 32) if os.path.exists(font_path) else ImageFont.load_default()
 
         cells = [
             ("自選掃描", "快篩自選股訊號", (44, 53, 69), (241, 245, 249), (148, 163, 184)),
