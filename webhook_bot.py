@@ -1152,17 +1152,17 @@ def setup_rich_menu():
             requests.delete(f"{api_base}/richmenu/{rm['richMenuId']}", headers=headers, timeout=5)
 
         menu_body = {
-            "size": {"width": 1200, "height": 810},
+            "size": {"width": 1200, "height": 540},
             "selected": True,
             "name": "JamesStockMenu6",
             "chatBarText": "📊 開啟看盤快捷選單",
             "areas": [
-                {"bounds": {"x": 0, "y": 0, "width": 400, "height": 405}, "action": {"type": "message", "label": "自選掃描", "text": "掃描"}},
-                {"bounds": {"x": 400, "y": 0, "width": 400, "height": 405}, "action": {"type": "message", "label": "全市場選股", "text": "選股"}},
-                {"bounds": {"x": 800, "y": 0, "width": 400, "height": 405}, "action": {"type": "message", "label": "排程狀態", "text": "狀態"}},
-                {"bounds": {"x": 0, "y": 405, "width": 400, "height": 405}, "action": {"type": "message", "label": "大盤分析", "text": "大盤"}},
-                {"bounds": {"x": 400, "y": 405, "width": 400, "height": 405}, "action": {"type": "message", "label": "今日訊號", "text": "今日訊號"}},
-                {"bounds": {"x": 800, "y": 405, "width": 400, "height": 405}, "action": {"type": "message", "label": "查詢額度", "text": "額度"}},
+                {"bounds": {"x": 0, "y": 0, "width": 400, "height": 270}, "action": {"type": "message", "label": "自選掃描", "text": "掃描"}},
+                {"bounds": {"x": 400, "y": 0, "width": 400, "height": 270}, "action": {"type": "message", "label": "全市場選股", "text": "選股"}},
+                {"bounds": {"x": 800, "y": 0, "width": 400, "height": 270}, "action": {"type": "message", "label": "排程狀態", "text": "狀態"}},
+                {"bounds": {"x": 0, "y": 270, "width": 400, "height": 270}, "action": {"type": "message", "label": "大盤分析", "text": "大盤"}},
+                {"bounds": {"x": 400, "y": 270, "width": 400, "height": 270}, "action": {"type": "message", "label": "今日訊號", "text": "今日訊號"}},
+                {"bounds": {"x": 800, "y": 270, "width": 400, "height": 270}, "action": {"type": "message", "label": "查詢額度", "text": "額度"}},
             ]
         }
         r = requests.post(f"{api_base}/richmenu", headers=headers, json=menu_body, timeout=8)
@@ -1170,7 +1170,7 @@ def setup_rich_menu():
             return f"建立選單結構失敗：{r.status_code} {r.text}"
         rich_menu_id = r.json().get("richMenuId")
 
-        img = Image.new("RGB", (1200, 810), (44, 53, 69))
+        img = Image.new("RGB", (1200, 540), (44, 53, 69))
         draw = ImageDraw.Draw(img)
         import glob
         cjk_cands = glob.glob("/usr/share/fonts/**/*CJK*", recursive=True) + glob.glob("/usr/share/fonts/**/*NotoSans*", recursive=True) + glob.glob("/usr/share/fonts/**/*wqy*", recursive=True)
@@ -1183,8 +1183,8 @@ def setup_rich_menu():
                 if r_f.status_code == 200 and len(r_f.content) > 100000:
                     with open(font_path, "wb") as f:
                         f.write(r_f.content)
-        font_lg = ImageFont.truetype(font_path, 58) if os.path.exists(font_path) else ImageFont.load_default()
-        font_sm = ImageFont.truetype(font_path, 32) if os.path.exists(font_path) else ImageFont.load_default()
+        font_lg = ImageFont.truetype(font_path, 52) if os.path.exists(font_path) else ImageFont.load_default()
+        font_sm = ImageFont.truetype(font_path, 28) if os.path.exists(font_path) else ImageFont.load_default()
 
         cells = [
             ("自選掃描", "快篩自選股訊號", (44, 53, 69), (241, 245, 249), (148, 163, 184)),
@@ -1197,12 +1197,12 @@ def setup_rich_menu():
 
         for idx, (title, sub, bg, tc, sc) in enumerate(cells):
             col, row = idx % 3, idx // 3
-            x0, y0 = col * 400, row * 405
-            draw.rectangle([x0, y0, x0 + 400, y0 + 405], fill=bg, outline=(71, 85, 105), width=2)
+            x0, y0 = col * 400, row * 270
+            draw.rectangle([x0, y0, x0 + 400, y0 + 270], fill=bg, outline=(71, 85, 105), width=2)
             tw = draw.textlength(title, font=font_lg)
             sw = draw.textlength(sub, font=font_sm)
-            draw.text((x0 + (400 - tw) / 2, y0 + 135), title, fill=tc, font=font_lg)
-            draw.text((x0 + (400 - sw) / 2, y0 + 215), sub, fill=sc, font=font_sm)
+            draw.text((x0 + (400 - tw) / 2, y0 + 75), title, fill=tc, font=font_lg)
+            draw.text((x0 + (400 - sw) / 2, y0 + 148), sub, fill=sc, font=font_sm)
 
         buf = io.BytesIO()
         img.save(buf, format="PNG")
