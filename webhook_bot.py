@@ -1258,9 +1258,15 @@ def handle_text(user_text, user_id):
                     picks_info = f"🕒 最後掃描：{upd} ({sess})\n📋 最新名單：{ids}"
             except Exception as e:
                 picks_info = f"讀取雲端紀錄失敗：{e}"
-        last_auto = datetime.fromtimestamp(_LAST_SCAN_TS, tz=TW_TZ).strftime("%H:%M:%S") if _LAST_SCAN_TS > 0 else "等待下次自動觸發"
+        last_ts = _get_last_scan_ts()
+        if last_ts > 0:
+            last_auto = datetime.fromtimestamp(last_ts, tz=TW_TZ).strftime("%H:%M:%S")
+            next_auto = datetime.fromtimestamp(last_ts + 420, tz=TW_TZ).strftime("%H:%M") + " 左右"
+        else:
+            last_auto, next_auto = "等待下次自動觸發", "啟動後每 7 分鐘一次"
         return say(f"✅ 盤中自動選股系統運作中（每 7 分鐘巡檢）\n"
-                   f"⏱️ 本機最後自動觸發：{last_auto}\n"
+                   f"⏱️ 上次自動觸發：{last_auto}\n"
+                   f"⏭️ 預計下次觸發：{next_auto}\n"
                    f"{picks_info}\n\n"
                    f"💡 註：為節省 LINE 額度，僅在精選名單有新變化時才會主動推播；若想立即重掃請輸入「選股」。")
 
@@ -1503,10 +1509,18 @@ def callback():
 
 _LAST_SCAN_TS = 0.0
 
+_LAST_SCAN_FILE = "/tmp/last_scan.txt"
+
+def _get_last_scan_ts():
+    try:
+        with open(_LAST_SCAN_FILE) as f:
+            return float(f.read().strip())
+    except Exception:
+        return 0.0
+
 @app.route("/cron/scan/<secret_key>", methods=["GET", "POST", "HEAD"])
 @app.route("/cron/scan", methods=["GET", "POST", "HEAD"])
 def cron_trigger_scan(secret_key=None):
-    global _LAST_SCAN_TS
     key = secret_key or request.args.get("key")
     if key != "james2026scan":
         return "Forbidden", 403
@@ -1518,14 +1532,18 @@ def cron_trigger_scan(secret_key=None):
     if not in_session:
         return f"OK (Wakeup only at {tw_now:%H:%M})", 200
 
-    # 控制間隔：距離上次觸發至少滿 7 分鐘（420 秒）才執行，節省 GitHub Actions 額度
     now_ts = time.time()
-    if now_ts - _LAST_SCAN_TS < 410:
-        return f"OK (Cooldown, next in {int(420 - (now_ts - _LAST_SCAN_TS))}s)", 200
+    last_ts = _get_last_scan_ts()
+    if now_ts - last_ts < 410:
+        return f"OK (Cooldown, next in {int(420 - (now_ts - last_ts))}s)", 200
 
     ok, msg = trigger_github_workflow("daily_scan.yml")
     if ok:
-        _LAST_SCAN_TS = now_ts
+        try:
+            with open(_LAST_SCAN_FILE, "w") as f:
+                f.write(str(now_ts))
+        except Exception:
+            pass
     return f"Triggered: {ok} - {msg}", (200 if ok else 500)
 
 if __name__ == "__main__":
