@@ -640,20 +640,22 @@ def analyze_single_stock_v6(stock_id, include_backtest=True, include_inst=True, 
     c4_break = (curr_c > prev_20d_high) and (vol_ratio >= 1.20) and (52 <= rsi <= 76)
     is_v6_pass = c1_trend and c2_box and c3_clean_k and c4_break and not sell_tags
 
-    # 引擎 B：黃金分割＋季線向上＋RSI勾頭
+    # 引擎 B：黃金分割＋季線向上＋RSI勾頭（同步波浪第4浪低接）
     near_fib500, near_fib618 = near(fib500, 0.025), near(fib618, 0.025)
-    is_rebound_ready = ((ma60 > ma60_20d_ago) and (near_fib500 or near_fib618) and rsi <= 45 and rsi > prev_rsi
-                        and (curr_c >= ma5 * 0.99 or lower_shadow > abs(body) * 0.6 or curr_c > curr_o) and not sell_tags)
+    cond_b_wave = any("第4浪低接" in b for b in buy_tags) and curr_c > curr_o
+    is_rebound_ready = (((ma60 > ma60_20d_ago * 0.995) and (near_fib500 or near_fib618) and rsi <= 52 and rsi >= prev_rsi * 0.98
+                        and (curr_c >= ma5 * 0.985 or lower_shadow > abs(body) * 0.5 or curr_c > curr_o)) or cond_b_wave) and not sell_tags
 
-    # 引擎 C：左側超跌低接（站上5日線＋RSI勾頭＋年線趨勢保護）
-    near_ma120 = near(ma120, 0.035)
-    near_ma240 = (ma240 is not None and not pd.isna(ma240)) and near(ma240, 0.035)
-    near_fib786 = near(fib786, 0.030)
-    is_right_turn = (curr_c > ma5) and (rsi > prev_rsi) and (curr_c >= l_prev or curr_c > curr_o)
-    no_240 = ma240_20d_ago is None or pd.isna(ma240_20d_ago) or ma240 is None or pd.isna(ma240)
-    long_term_ok = True if no_240 else (ma240 >= ma240_20d_ago * 0.995)
-    is_left_buy_ready = ((near_ma120 or near_ma240 or near_fib786) and (rsi <= R["c_rsi"] or ma20_bias <= -R["c_bias"] * 100)
-                         and is_right_turn and long_term_ok and not sell_tags)
+    # 引擎 C：低成本底部轉折＋左側超跌低接（站上5日線＋低檔RSI＋量增或法人買超，免等月線）
+    near_ma120 = near(ma120, 0.04)
+    near_ma240 = (ma240 is not None and not pd.isna(ma240)) and near(ma240, 0.04)
+    near_fib786 = near(fib786, 0.035)
+    is_right_turn = (curr_c >= ma5 * 0.99 or curr_c > curr_o) and (rsi >= prev_rsi * 0.98)
+    has_wave_or_gap = any(k in b for b in buy_tags for k in ("C浪止跌", "島狀反轉", "破底翻", "多頭吞噬"))
+    inst_ok = (inst_5d > 0) if (inst_5d is not None) else True
+    cond_c_wave = has_wave_or_gap and curr_c >= ma5 * 0.995 and curr_c > curr_o and rsi <= 48 and (vol_ratio >= 1.20 or inst_ok)
+    is_left_buy_ready = (((near_ma120 or near_ma240 or near_fib786) and (rsi <= R["c_rsi"] + 5 or ma20_bias <= -(R["c_bias"] * 85))
+                         and is_right_turn) or cond_c_wave) and not sell_tags
 
     close_stop = curr_c * STOP_M
     _tr = pd.concat([df["High"] - df["Low"], (df["High"] - df["Close"].shift()).abs(), (df["Low"] - df["Close"].shift()).abs()], axis=1).max(axis=1)
@@ -736,9 +738,10 @@ def analyze_single_stock_v6(stock_id, include_backtest=True, include_inst=True, 
         stop_advice = f"{close_stop_txt}（防盤中洗盤）"
     elif is_left_buy_ready:
         mode, short_tag = "LEFT_BUY", "🧲超跌低接"
-        sup_lvl = "年線 240MA" if near_ma240 else ("半年線 120MA" if near_ma120 else "Fib 0.786 深水區")
-        action_summary = f"🧲 觸及 {sup_lvl} 且站上 5 日線＋RSI 勾頭確認止跌！{pat_suffix}"
-        buy_advice = f"{ft(curr_c * 0.985)} ~ {ft(curr_c)} 元（分批左側低接）"
+        wave_c_tags = [b for b in buy_tags if any(k in b for k in ("C浪止跌", "島狀反轉", "破底翻", "多頭吞噬"))]
+        sup_lvl = wave_c_tags[0] if wave_c_tags else ("年線 240MA" if near_ma240 else ("半年線 120MA" if near_ma120 else "Fib 0.786 深水區"))
+        action_summary = f"🧲 觸發 {sup_lvl} 低檔轉折買點（站上5日線止跌）！{pat_suffix}"
+        buy_advice = f"{ft(curr_c * 0.985)} ~ {ft(curr_c)} 元（分批低成本卡位）"
         sell_advice = take_profit
         stop_advice = f"{close_stop_txt}（盤中極端 -{DIS_PCT}% 保護）"
     elif is_rebound_ready:
@@ -1299,15 +1302,11 @@ def serve_stock_chart(sid):
     plt.rcParams["axes.unicode_minus"] = False
 
     sid = re.sub(r"[^0-9A-Za-z]", "", sid)
-    df = fetch_stock_df(sid) if "fetch_stock_df" in globals() else None
-    if df is None or df.empty:
-        for suf in (".TW", ".TWO"):
-            tmp = yf.download(f"{sid}{suf}", period="1y", progress=False)
-            if not tmp.empty:
-                if isinstance(tmp.columns, pd.MultiIndex):
-                    tmp.columns = tmp.columns.get_level_values(0)
-                df = tmp
-                break
+    df = _load_df(sid)
+    if df is not None and not df.empty:
+        rt = fetch_realtime_quote(sid)
+        if rt and rt.get("price"):
+            df = _merge_live(df, rt)
 
     # 專為手機直向螢幕設定 4:3 比例與大字體
     fig, ax = plt.subplots(figsize=(7.2, 5.4), dpi=140)
