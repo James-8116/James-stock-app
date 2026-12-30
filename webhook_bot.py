@@ -975,26 +975,27 @@ def build_watchlist_scan_card(results, title_text="📋 自選股三引擎快篩
     watch_all = ",".join(r["id"] for r in results)
 
     # 燈號文字精簡對照，避免手機直向螢幕被截斷成「...」
+    # 燈號文字統一精簡為 2 個中文字，徹底避免與價格擠在一起
     SHORT_MAP = {
-        "⚠️做空/轉弱": "⚠️轉弱", "⚠️高檔轉弱": "⚠️轉弱",
+        "⚠️做頭警示": "⚠️做頭", "⚠️做空/轉弱": "⚠️轉弱", "⚠️高檔轉弱": "⚠️轉弱",
         "🚀順勢突破": "🚀突破", "📐黃金反彈": "📐反彈", "🧲超跌低接": "🧲低接",
     }
 
     def _make_row(r):
         pct_color = "#DC2626" if r["pct"] > 0 else ("#16A34A" if r["pct"] < 0 else "#475569")
         act = {"type": "message", "label": r["id"], "text": r["id"]}
-        tag_clean = SHORT_MAP.get(r["short_tag"], r["short_tag"])
+        tag_clean = SHORT_MAP.get(r["short_tag"], r["short_tag"][:3])
         px_clean = f"{fmt_tick(r['close'], r['id'].startswith('00'))} {r['pct']:+.1f}%"
         btn_del = BOX(
             [T("✕", "xxs", color="#FFFFFF", weight="bold", align="center")],
-            backgroundColor="#DC2626", cornerRadius="4px", paddingAll="3px", flex=1, margin="sm",
+            backgroundColor="#EF4444", cornerRadius="4px", paddingAll="2px", flex=0, width="22px", margin="sm",
             alignItems="center", justifyContent="center",
             action={"type": "message", "label": f"刪除 {r['id']}", "text": f"刪除 {r['id']}"}
         )
         return BOX([
             T(f"{r['id']} {r['name']}", "xs", color="#0F172A", weight="bold", flex=4, adjustMode="shrink-to-fit", action=act),
             T(px_clean, "xs", color=pct_color, weight="bold", flex=4, align="end", adjustMode="shrink-to-fit", action=act),
-            T(tag_clean, "xs", color=MODE_COLOR.get(r["mode"], "#64748B"), weight="bold", flex=3, align="end", action=act),
+            T(tag_clean, "xs", color=MODE_COLOR.get(r["mode"], "#64748B"), weight="bold", flex=3, align="end", margin="sm", action=act),
             btn_del,
         ], "horizontal", alignItems="center", paddingTop="6px", paddingBottom="6px")
 
