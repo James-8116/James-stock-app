@@ -2,8 +2,6 @@ name: Daily TW Stock Screener & Line Bot
 
 on:
   schedule:
-    # 盤中每 5 分鐘全市場掃描（週一至週五 台灣時間 09:00 ~ 13:35，即 UTC 01:00 ~ 05:35）
-    - cron: '*/5 1-5 * * 1-5'
     # 盤後完整總結：台灣時間 18:00 (UTC 10:00)
     - cron: '0 10 * * 1-5'
   workflow_dispatch:
