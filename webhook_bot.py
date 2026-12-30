@@ -1138,8 +1138,10 @@ def get_line_quota():
         return f"⚠️ 查詢額度失敗：{e}"
 
 def setup_rich_menu():
-    """透過 LINE Messaging API 自動建立日夜雙棲柔和莫蘭迪霧灰調的底部 3 格圖文選單"""
+    """透過 LINE Messaging API 自動建立日夜雙棲莫蘭迪灰調 2x3 六宮格底部圖文選單"""
     import io
+    if not LINE_TOKEN:
+        return "未設定 LINE_CHANNEL_ACCESS_TOKEN，無法建立圖文選單"
     api_base = "https://api.line." + "me/v2/bot"
     data_base = "https://api-data.line." + "me/v2/bot"
     headers = {"Authorization": f"Bearer {LINE_TOKEN}", "Content-Type": "application/json"}
@@ -1150,68 +1152,62 @@ def setup_rich_menu():
             requests.delete(f"{api_base}/richmenu/{rm['richMenuId']}", headers=headers, timeout=5)
 
         menu_body = {
-            "size": {"width": 1200, "height": 405},
+            "size": {"width": 1200, "height": 810},
             "selected": True,
-            "name": "JamesStockMenu",
+            "name": "JamesStockMenu6",
             "chatBarText": "📊 開啟看盤快捷選單",
             "areas": [
-                {"bounds": {"x": 0, "y": 0, "width": 400, "height": 405},
-                 "action": {"type": "message", "label": "自選掃描", "text": "掃描"}},
-                {"bounds": {"x": 400, "y": 0, "width": 400, "height": 405},
-                 "action": {"type": "message", "label": "全市場選股", "text": "選股"}},
-                {"bounds": {"x": 800, "y": 0, "width": 400, "height": 405},
-                 "action": {"type": "message", "label": "查詢額度", "text": "額度"}},
+                {"bounds": {"x": 0, "y": 0, "width": 400, "height": 405}, "action": {"type": "message", "label": "自選掃描", "text": "掃描"}},
+                {"bounds": {"x": 400, "y": 0, "width": 400, "height": 405}, "action": {"type": "message", "label": "全市場選股", "text": "選股"}},
+                {"bounds": {"x": 800, "y": 0, "width": 400, "height": 405}, "action": {"type": "message", "label": "排程狀態", "text": "狀態"}},
+                {"bounds": {"x": 0, "y": 405, "width": 400, "height": 405}, "action": {"type": "message", "label": "大盤分析", "text": "大盤"}},
+                {"bounds": {"x": 400, "y": 405, "width": 400, "height": 405}, "action": {"type": "message", "label": "今日訊號", "text": "今日訊號"}},
+                {"bounds": {"x": 800, "y": 405, "width": 400, "height": 405}, "action": {"type": "message", "label": "查詢額度", "text": "額度"}},
             ]
         }
         r = requests.post(f"{api_base}/richmenu", headers=headers, json=menu_body, timeout=8)
         if r.status_code != 200:
-            return f"⚠️ 建立選單失敗：{r.text}"
-        rm_id = r.json()["richMenuId"]
+            return f"建立選單結構失敗：{r.status_code} {r.text}"
+        rich_menu_id = r.json().get("richMenuId")
 
-        font_path = "/tmp/NotoSansTC-Bold.otf"
-        if not os.path.exists(font_path):
-            f_url = "https://raw.githubusercontent." + "com/notofonts/noto-cjk/main/Sans/OTF/TraditionalChinese/NotoSansCJKtc-Bold.otf"
-            fr = requests.get(f_url, timeout=20)
-            if fr.status_code == 200:
-                with open(font_path, "wb") as f:
-                    f.write(fr.content)
-
-        img = Image.new("RGB", (1200, 405), (44, 53, 69))
+        img = Image.new("RGB", (1200, 810), (44, 53, 69))
         draw = ImageDraw.Draw(img)
+        font_path = _get_cjk_font()
+        font_lg = ImageFont.truetype(font_path, 52) if (font_path and os.path.exists(font_path)) else ImageFont.load_default()
+        font_sm = ImageFont.truetype(font_path, 28) if (font_path and os.path.exists(font_path)) else ImageFont.load_default()
 
-        # 日夜雙棲柔和莫蘭迪霧灰調（低藍光、夜間不刺眼、白天清晰）
-        bg_colors = [(44, 53, 69), (40, 58, 62), (56, 52, 50)]
-        title_colors = [(241, 245, 249), (236, 253, 245), (250, 245, 240)]
-        sub_colors = [(148, 163, 184), (153, 184, 180), (184, 174, 166)]
-        titles = ["自選掃描", "全市場選股", "查詢額度"]
-        subs = ["快篩 20 檔自選", "AI 三引擎精選", "本月免費推播數"]
+        cells = [
+            ("自選掃描", "快篩自選股訊號", (44, 53, 69), (241, 245, 249), (148, 163, 184)),
+            ("全市場選股", "AI 三引擎精選", (40, 58, 62), (236, 253, 245), (153, 184, 180)),
+            ("排程狀態", "查自動掃描時間", (56, 52, 50), (250, 245, 240), (184, 174, 166)),
+            ("大盤分析", "加權波浪與多空", (52, 50, 62), (245, 243, 255), (175, 170, 195)),
+            ("今日訊號", "盤中買賣觸發紀錄", (38, 62, 78), (224, 242, 254), (147, 197, 253)),
+            ("查詢額度", "本月免費推播數", (46, 56, 68), (240, 249, 255), (156, 178, 198)),
+        ]
 
-        font_lg = ImageFont.truetype(font_path, 56) if os.path.exists(font_path) else ImageFont.load_default()
-        font_sm = ImageFont.truetype(font_path, 30) if os.path.exists(font_path) else ImageFont.load_default()
-
-        for i in range(3):
-            x0 = i * 400
-            draw.rectangle([x0, 0, x0 + 400, 405], fill=bg_colors[i])
-            if i > 0:
-                draw.line([(x0, 55), (x0, 350)], fill=(71, 85, 105), width=3)
-            draw.text((x0 + 200, 155), titles[i], fill=title_colors[i], font=font_lg, anchor="mm")
-            draw.text((x0 + 200, 245), subs[i], fill=sub_colors[i], font=font_sm, anchor="mm")
-
-        draw.line([(0, 2), (1200, 2)], fill=(71, 85, 105), width=3)
+        for idx, (title, sub, bg, tc, sc) in enumerate(cells):
+            col, row = idx % 3, idx // 3
+            x0, y0 = col * 400, row * 405
+            draw.rectangle([x0, y0, x0 + 400, y0 + 405], fill=bg, outline=(71, 85, 105), width=2)
+            tw = draw.textlength(title, font=font_lg)
+            sw = draw.textlength(sub, font=font_sm)
+            draw.text((x0 + (400 - tw) / 2, y0 + 135), title, fill=tc, font=font_lg)
+            draw.text((x0 + (400 - sw) / 2, y0 + 215), sub, fill=sc, font=font_sm)
 
         buf = io.BytesIO()
         img.save(buf, format="PNG")
-        up_headers = {"Authorization": f"Bearer {LINE_TOKEN}", "Content-Type": "image/png"}
-        r_img = requests.post(f"{data_base}/richmenu/{rm_id}/content", headers=up_headers, data=buf.getvalue(), timeout=15)
-        if r_img.status_code != 200:
-            return f"⚠️ 上傳選單圖片失敗：{r_img.text}"
+        up = requests.post(f"{data_base}/richmenu/{rich_menu_id}/content",
+                           headers={"Authorization": f"Bearer {LINE_TOKEN}", "Content-Type": "image/png"},
+                           data=buf.getvalue(), timeout=10)
+        if up.status_code != 200:
+            return f"上傳選單圖片失敗：{up.status_code} {up.text}"
 
-        r_def = requests.post(f"{api_base}/user/all/richmenu/{rm_id}", headers=headers, timeout=8)
-        if r_def.status_code == 200:
-            return "✅ 日夜雙棲柔和護眼選單已更新！\n請退出聊天室再重新點進來即可看到新樣式。"
-        return f"⚠️ 啟用選單失敗：{r_def.text}"
+        sd = requests.post(f"{api_base}/user/all/richmenu/{rich_menu_id}", headers={"Authorization": f"Bearer {LINE_TOKEN}"}, timeout=8)
+        if sd.status_code != 200:
+            return f"套用預設選單失敗：{sd.status_code} {sd.text}"
+        return "✅ 已成功升級為「2×3 六宮格」底部快捷選單！\n（請退出聊天室再重新點進來即可看到新版選單）"
     except Exception as e:
-        return f"⚠️ 建立圖文選單發生錯誤：{e}"
+        return f"建立圖文選單發生錯誤：{e}"
 
 def trigger_github_scan():
     """透過 GitHub API 立即觸發 daily_scan.yml 執行全市場三引擎選股"""
