@@ -1503,7 +1503,7 @@ def callback():
 
 _LAST_SCAN_TS = 0.0
 
-@app.route("/cron/scan", methods=["GET", "POST"])
+@app.route("/cron/scan", methods=["GET", "POST", "HEAD"])
 def cron_trigger_scan():
     global _LAST_SCAN_TS
     if request.args.get("key") != "james2026scan":
