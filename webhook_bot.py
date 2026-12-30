@@ -1352,8 +1352,9 @@ def handle_text(user_text, user_id):
                 picks_info = f"讀取雲端紀錄失敗：{e}"
         last_ts = _get_last_scan_ts()
         if last_ts > 0:
-            last_auto = datetime.fromtimestamp(last_ts, tz=TW_TZ).strftime("%H:%M:%S")
-            next_auto = datetime.fromtimestamp(last_ts + 420, tz=TW_TZ).strftime("%H:%M") + " 左右"
+            tw_tz = timezone(timedelta(hours=8))
+            last_auto = datetime.fromtimestamp(last_ts, tz=tw_tz).strftime("%H:%M:%S")
+            next_auto = datetime.fromtimestamp(last_ts + 420, tz=tw_tz).strftime("%H:%M") + " 左右"
         else:
             last_auto, next_auto = "等待下次自動觸發", "啟動後每 7 分鐘一次"
         return say(f"✅ 盤中自動選股系統運作中（每 7 分鐘巡檢）\n"
