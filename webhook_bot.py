@@ -849,6 +849,7 @@ def build_stock_reply_card(s, in_watchlist=False):
 
     render_url = os.environ.get("RENDER_EXTERNAL_URL", "https://" + "james-stock-app" + ".onrender.com").rstrip("/")
     chart_img_url = f"{render_url}/chart/{sid}.png?t={int(time.time() // 60)}"
+    threading.Thread(target=lambda u=chart_img_url: requests.get(u, timeout=12), daemon=True).start()
 
     bubble = {
         "type": "bubble", "size": "giga",
@@ -1278,6 +1279,7 @@ def handle_text(user_text, user_id):
 
             base_url = (os.environ.get("RENDER_EXTERNAL_URL") or ("https://james-stock-app." + "onrender.com")).rstrip("/")
             chart_url = f"{base_url}/chart/TWII.png?t={int(time.time())}"
+            threading.Thread(target=lambda u=chart_url: requests.get(u, timeout=12), daemon=True).start()
 
             bubble = {
                 "type": "bubble", "size": "mega",
@@ -1483,6 +1485,14 @@ def _process_event(ev):
 
 @app.route("/chart/<sid>.png")
 def serve_stock_chart(sid):
+    sid = re.sub(r"[^0-9A-Za-z]", "", sid).upper()
+    cache_path = f"/tmp/chart_{sid}.png"
+    try:
+        if os.path.exists(cache_path) and (time.time() - os.path.getmtime(cache_path) < 60):
+            return send_file(cache_path, mimetype="image/png")
+    except Exception:
+        pass
+    
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -1631,8 +1641,13 @@ def serve_stock_chart(sid):
     plt.tight_layout(pad=0.5)
     plt.savefig(buf, format="png", facecolor=fig.get_facecolor())
     plt.close(fig)
-    buf.seek(0)
-    return send_file(buf, mimetype="image/png")
+    img_bytes = buf.getvalue()
+    try:
+        with open(cache_path, "wb") as f:
+            f.write(img_bytes)
+    except Exception:
+        pass
+    return send_file(io.BytesIO(img_bytes), mimetype="image/png")
 
 _SEEN_EVENTS = {}  # webhookEventId -> 時間；LINE 失敗重送（redelivery）時避免同一則訊息處理兩次
 
