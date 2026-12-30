@@ -972,40 +972,67 @@ def scan_watchlist(stock_ids):
 def build_watchlist_scan_card(results, title_text="📋 自選股三引擎快篩總覽"):
     triggered = [r for r in results if r["mode"] != "WAIT"]
     app_url = os.environ.get("STREAMLIT_APP_URL", "https://streamlit.app")
-    rows = []
-    for r in results:
+    watch_all = ",".join(r["id"] for r in results)
+
+    # 燈號文字精簡對照，避免手機直向螢幕被截斷成「...」
+    SHORT_MAP = {
+        "⚠️做空/轉弱": "⚠️轉弱", "⚠️高檔轉弱": "⚠️轉弱",
+        "🚀順勢突破": "🚀突破", "📐黃金反彈": "📐反彈", "🧲超跌低接": "🧲低接",
+    }
+
+    def _make_row(r):
         pct_color = "#DC2626" if r["pct"] > 0 else ("#16A34A" if r["pct"] < 0 else "#475569")
         act = {"type": "message", "label": r["id"], "text": r["id"]}
-        btn_add = T("＋", "xs", color="#FFFFFF", weight="bold", align="center",
-                    action={"type": "message", "label": f"新增 {r['id']}", "text": f"新增 {r['id']}"})
-        btn_del = T("－", "xs", color="#FFFFFF", weight="bold", align="center",
-                    action={"type": "message", "label": f"刪除 {r['id']}", "text": f"刪除 {r['id']}"})
-        rows.append(BOX([
+        tag_clean = SHORT_MAP.get(r["short_tag"], r["short_tag"])
+        px_clean = f"{fmt_tick(r['close'], r['id'].startswith('00'))} {r['pct']:+.1f}%"
+        btn_del = BOX(
+            [T("✕", "xxs", color="#FFFFFF", weight="bold", align="center")],
+            backgroundColor="#DC2626", cornerRadius="4px", paddingAll="3px", flex=1, margin="sm",
+            alignItems="center", justifyContent="center",
+            action={"type": "message", "label": f"刪除 {r['id']}", "text": f"刪除 {r['id']}"}
+        )
+        return BOX([
             T(f"{r['id']} {r['name']}", "xs", color="#0F172A", weight="bold", flex=4, adjustMode="shrink-to-fit", action=act),
-            T(f"{fmt_tick(r['close'], r['id'].startswith('00'))} ({r['pct']:+.1f}%)", "xs", color=pct_color, weight="bold", flex=4, align="end", action=act),
-            T(r["short_tag"], "xxs", color=MODE_COLOR.get(r["mode"], "#64748B"), weight="bold", flex=2, align="end", action=act),
-            BOX([btn_add], backgroundColor="#0F766E", cornerRadius="4px", paddingAll="2px", flex=1, margin="xs"),
-            BOX([btn_del], backgroundColor="#DC2626", cornerRadius="4px", paddingAll="2px", flex=1, margin="xs"),
-        ], "horizontal", alignItems="center", backgroundColor="#FFFBEB" if r["mode"] != "WAIT" else "#FFFFFF",
-            paddingAll="6px", cornerRadius="4px", margin="xs"))
+            T(px_clean, "xs", color=pct_color, weight="bold", flex=4, align="end", adjustMode="shrink-to-fit", action=act),
+            T(tag_clean, "xs", color=MODE_COLOR.get(r["mode"], "#64748B"), weight="bold", flex=3, align="end", action=act),
+            btn_del,
+        ], "horizontal", alignItems="center", paddingTop="6px", paddingBottom="6px")
 
-    if not rows:
-        rows.append(T("📭 自選股清單目前為空，請輸入「新增 2330」加入股票。", color="#64748B", wrap=True))
+    # 每頁最多 10 檔，超過自動切成左右滑動分頁（避開 LINE 50KB 限制）
+    page_size = 10
+    chunks = [results[i:i + page_size] for i in range(0, len(results), page_size)] or [[]]
+    total_pages = len(chunks)
+    bubbles = []
 
-    footer = [T("💡 點左側看詳細 ｜ 點「＋」加入、「－」移出自選", "xxs", color="#64748B", align="center"),
-              {"type": "button", "style": "primary", "color": "#2563EB", "height": "sm", "margin": "sm",
-               "action": {"type": "uri", "label": "📈 在看板中開啟此清單", "uri": f"{app_url}/?watch={','.join(r['id'] for r in results)}"}}]
-    bubble = {
-        "type": "bubble", "size": "mega",
-        "header": BOX([
-            T(f"⏱️ 更新時間：{now_tw().strftime('%m/%d %H:%M')}（點擊個股看詳細）", "xs", color="#93C5FD", weight="bold"),
-            T(title_text, "xl", color="#FFFFFF", weight="bold", margin="xs"),
-            T(f"共掃描 {len(results)} 檔 ｜ 觸發訊號：{len(triggered)} 檔", "xs", color="#FDE047" if triggered else "#CBD5E1", weight="bold", margin="xs"),
-        ], backgroundColor="#0F172A", paddingAll="14px"),
-        "body": BOX(rows, paddingAll="8px"),
-        "footer": BOX(footer, paddingAll="8px"),
-    }
-    return {"type": "flex", "altText": f"{title_text}（觸發 {len(triggered)} 檔）", "contents": bubble}
+    for idx, chunk in enumerate(chunks, 1):
+        page_tag = f"（第 {idx}/{total_pages} 頁）" if total_pages > 1 else ""
+        rows = []
+        for i, r in enumerate(chunk):
+            if i > 0:
+                rows.append({"type": "separator", "color": "#F1F5F9"})
+            rows.append(_make_row(r))
+        if not rows:
+            rows.append(T("目前自選股清單為空，可輸入「新增 2330」加入", "xs", color="#64748B", align="center", margin="md"))
+
+        rows.append({"type": "separator", "margin": "md"})
+        rows.append(T("💡 點左側看K線診斷 ｜ 點「✕」移出自選", "xxs", color="#64748B", align="center", margin="sm"))
+
+        bubbles.append({
+            "type": "bubble",
+            "size": "mega",
+            "header": BOX([
+                T(f"{title_text}{page_tag}", "md", weight="bold", color="#FFFFFF", adjustMode="shrink-to-fit"),
+                T(f"共 {len(results)} 檔 ｜ 觸發訊號 {len(triggered)} 檔", "xs", color="#E2E8F0", margin="xs"),
+            ], backgroundColor="#1E3A8A", paddingAll="14px"),
+            "body": BOX(rows, paddingAll="12px"),
+            "footer": BOX([{
+                "type": "button", "style": "primary", "color": "#2563EB", "height": "sm",
+                "action": {"type": "uri", "label": "📈 在看板中開啟此清單", "uri": f"{app_url}/?watch={watch_all}" if watch_all else app_url}
+            }], paddingAll="12px"),
+        })
+
+    contents = bubbles[0] if len(bubbles) == 1 else {"type": "carousel", "contents": bubbles}
+    return {"type": "flex", "altText": f"{title_text}（觸發 {len(triggered)} 檔）", "contents": contents}
 
 
 # ================= LINE 收發 =================
