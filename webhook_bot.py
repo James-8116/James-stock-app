@@ -198,7 +198,7 @@ def get_big_holder_diff(sid):
         return None
 
 def fetch_realtime_quote(stock_id):
-    """證交所/櫃買盤中即時報價 (MIS API)，失敗時安全回傳 None"""
+    """證交所/櫃買盤中即時報價 (MIS API ＋ Yahoo 備援)，失敗時安全回傳 None"""
     hdr = {"User-Agent": "Mozilla/5.0"}
     ok = lambda v: v not in (None, "-", "")
     try:
@@ -208,13 +208,33 @@ def fetch_realtime_quote(stock_id):
         for info in r.get("msgArray", []):
             raw_p = info.get("z") if ok(info.get("z")) else info.get("pz")
             if ok(raw_p) and float(raw_p) > 0:
-                g = lambda k: float(info[k]) if ok(info.get(k)) else None
+                g = lambda k: float(info[k]) if ok(info[k]) else None
                 d = str(info.get("d", ""))
                 return {"price": float(raw_p), "yesterday": g("y"), "open": g("o"), "high": g("h"), "low": g("l"),
                         "volume": int(float(info["v"])) * 1000 if ok(info.get("v")) else None,
                         "date": f"{d[:4]}-{d[4:6]}-{d[6:8]}" if len(d) == 8 else None}
     except Exception as e:
-        print(f"即時報價略過 ({stock_id}): {e}")
+        print(f"MIS 即時報價略過 ({stock_id}): {e}")
+
+    # 備援：Yahoo Finance 盤中即時報價（解決海外主機查詢部分上櫃股 MIS 逾時問題）
+    for suf in (".TW", ".TWO"):
+        try:
+            yr = requests.get("https://finance.yahoo." + f"com/v8/finance/chart/{stock_id}{suf}?interval=1m&range=1d", headers=hdr, timeout=4).json()
+            res = yr.get("chart", {}).get("result")
+            if res:
+                meta = res[0].get("meta", {})
+                cur = meta.get("regularMarketPrice")
+                prev = meta.get("previousClose") or meta.get("chartPreviousClose")
+                if cur and float(cur) > 0:
+                    ts = meta.get("regularMarketTime")
+                    d_str = datetime.fromtimestamp(ts, tz=timezone(timedelta(hours=8))).strftime("%Y-%m-%d") if ts else now_tw().strftime("%Y-%m-%d")
+                    return {"price": float(cur), "yesterday": float(prev) if prev else float(cur),
+                            "open": float(meta.get("regularMarketOpen") or cur),
+                            "high": float(meta.get("regularMarketDayHigh") or cur),
+                            "low": float(meta.get("regularMarketDayLow") or cur),
+                            "volume": int(meta.get("regularMarketVolume") or 0), "date": d_str}
+        except Exception:
+            pass
     return None
 
 
