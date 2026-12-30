@@ -1238,6 +1238,25 @@ def handle_text(user_text, user_id):
     full = lambda pat: re.fullmatch(pat, user_text, re.IGNORECASE)
     if full(r"(建立選單|設定選單|richmenu)"):
         return say(setup_rich_menu())
+    if full(r"(狀態|選股狀態|排程|status)"):
+        picks_info = "尚未取得雲端掃描紀錄"
+        if GH_TOKEN and GH_REPO:
+            try:
+                r = requests.get(f"{GH_API_BASE}{GH_REPO}/contents/daily_picks.json",
+                                 headers={"Authorization": f"token {GH_TOKEN}", "Accept": "application/vnd.github.v3+json"}, timeout=6)
+                if r.status_code == 200:
+                    data = json.loads(base64.b64decode(r.json()["content"]).decode("utf-8"))
+                    upd = data.get("updated_at", "未知")
+                    sess = data.get("session", "")
+                    ids = ", ".join(data.get("all_ids", [])) or "無"
+                    picks_info = f"🕒 最後掃描：{upd} ({sess})\n📋 最新名單：{ids}"
+            except Exception as e:
+                picks_info = f"讀取雲端紀錄失敗：{e}"
+        last_auto = datetime.fromtimestamp(_LAST_SCAN_TS, tz=TW_TZ).strftime("%H:%M:%S") if _LAST_SCAN_TS > 0 else "等待下次自動觸發"
+        return say(f"✅ 盤中自動選股系統運作中（每 7 分鐘巡檢）\n"
+                   f"⏱️ 本機最後自動觸發：{last_auto}\n"
+                   f"{picks_info}\n\n"
+                   f"💡 註：為節省 LINE 額度，僅在精選名單有新變化時才會主動推播；若想立即重掃請輸入「選股」。")
 
     if full(r"(選股|全市場掃描|立即選股|大盤掃描|scan_all)"):
         return say(trigger_github_scan())
