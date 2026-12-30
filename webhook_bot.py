@@ -1434,6 +1434,16 @@ def _get_last_scan_ts():
             return float(f.read().strip())
     except Exception:
         return 0.0
+def trigger_github_workflow(workflow_file="daily_scan.yml"):
+    if not (GH_TOKEN and GH_REPO):
+        return False, "Missing GH_TOKEN or GH_REPO"
+    url = f"{GH_API_BASE}{GH_REPO}/actions/workflows/{workflow_file}/dispatches"
+    headers = {"Authorization": f"token {GH_TOKEN}", "Accept": "application/vnd.github.v3+json"}
+    for branch in ("main", "master"):
+        r = requests.post(url, headers=headers, json={"ref": branch}, timeout=8)
+        if r.status_code in (200, 204):
+            return True, f"OK ({branch})"
+    return False, f"{r.status_code}: {r.text}"
 
 @app.route("/cron/scan/<secret_key>", methods=["GET", "POST", "HEAD"])
 @app.route("/cron/scan", methods=["GET", "POST", "HEAD"])
