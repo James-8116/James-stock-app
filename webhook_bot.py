@@ -1409,6 +1409,36 @@ def handle_text(user_text, user_id):
 def health():
     """健康檢查：給 UptimeRobot 之類的外部監控定時呼叫，避免 Render 免費方案閒置休眠"""
     return "OK"
+_LAST_SCAN_FILE = "/tmp/last_scan.txt"
+
+def _get_last_scan_ts():
+    try:
+        with open(_LAST_SCAN_FILE) as f:
+            return float(f.read().strip())
+    except Exception:
+        return 0.0
+
+@app.route("/cron/scan/<secret_key>", methods=["GET", "POST", "HEAD"])
+@app.route("/cron/scan", methods=["GET", "POST", "HEAD"])
+def cron_trigger_scan(secret_key=None):
+    key = secret_key or request.args.get("key")
+    if key != "james2026scan":
+        return "Forbidden", 403
+    tw_now = now_tw()
+    t = tw_now.time()
+    in_session = (tw_now.weekday() < 5) and ((dtime(9, 0) <= t <= dtime(13, 35)) or (dtime(18, 0) <= t <= dtime(18, 5)))
+    if not in_session:
+        return f"OK (Wakeup only at {tw_now:%H:%M})", 200
+    now_ts = time.time()
+    if now_ts - _get_last_scan_ts() < 410:
+        return f"OK (Cooldown)", 200
+    try:
+        with open(_LAST_SCAN_FILE, "w") as f:
+            f.write(str(now_ts))
+    except Exception:
+        pass
+    threading.Thread(target=trigger_github_workflow, args=("daily_scan.yml",), daemon=True).start()
+    return f"Triggered async at {tw_now:%H:%M:%S}", 200
 
 
 def _show_loading(user_id):
@@ -1600,43 +1630,6 @@ def callback():
     return "OK"
 
 _LAST_SCAN_TS = 0.0
-
-_LAST_SCAN_FILE = "/tmp/last_scan.txt"
-
-def _get_last_scan_ts():
-    try:
-        with open(_LAST_SCAN_FILE) as f:
-            return float(f.read().strip())
-    except Exception:
-        return 0.0
-
-@app.route("/cron/scan/<secret_key>", methods=["GET", "POST", "HEAD"])
-@app.route("/cron/scan", methods=["GET", "POST", "HEAD"])
-def cron_trigger_scan(secret_key=None):
-    key = secret_key or request.args.get("key")
-    if key != "james2026scan":
-        return "Forbidden", 403
-
-    tw_now = now_tw()
-    t = tw_now.time()
-    is_weekday = tw_now.weekday() < 5
-    in_session = is_weekday and ((dtime(9, 0) <= t <= dtime(13, 35)) or (dtime(18, 0) <= t <= dtime(18, 5)))
-    if not in_session:
-        return f"OK (Wakeup only at {tw_now:%H:%M})", 200
-
-    now_ts = time.time()
-    last_ts = _get_last_scan_ts()
-    if now_ts - last_ts < 410:
-        return f"OK (Cooldown, next in {int(420 - (now_ts - last_ts))}s)", 200
-
-    ok, msg = trigger_github_workflow("daily_scan.yml")
-    if ok:
-        try:
-            with open(_LAST_SCAN_FILE, "w") as f:
-                f.write(str(now_ts))
-        except Exception:
-            pass
-    return f"Triggered: {ok} - {msg}", (200 if ok else 500)
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)))
