@@ -1464,7 +1464,11 @@ def cron_trigger_scan(secret_key=None):
             f.write(str(now_ts))
     except Exception:
         pass
-    threading.Thread(target=trigger_github_workflow, args=("daily_scan.yml",), daemon=True).start()
+    def _trigger_both():
+        trigger_github_workflow("daily_scan.yml")
+        trigger_github_workflow("intraday_alert.yml")
+
+    threading.Thread(target=_trigger_both, daemon=True).start()
     return f"Triggered async at {tw_now:%H:%M:%S}", 200
 
 
