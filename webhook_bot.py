@@ -1254,16 +1254,13 @@ def handle_text(user_text, user_id):
             cl = df_tw["Close"].astype(float)
             cc = float(rt_tw["price"]) if (rt_tw and rt_tw.get("price")) else float(cl.iloc[-1])
             pc = float(rt_tw["yesterday"]) if (rt_tw and rt_tw.get("yesterday")) else float(cl.iloc[-2])
-            pct = (cc - pc) / pc * 100
+            chg = cc - pc
+            pct = chg / pc * 100
             m5 = float(cl.rolling(5).mean().iloc[-1])
             m20 = float(cl.rolling(20).mean().iloc[-1])
             m60 = float(cl.rolling(60).mean().iloc[-1])
 
-            diff = cl.diff()
-            gain = diff.clip(lower=0).ewm(alpha=1/14, min_periods=14, adjust=False).mean()
-            loss = (-diff.clip(upper=0)).ewm(alpha=1/14, min_periods=14, adjust=False).mean()
-            rsi_tw = float((100 - 100 / (1 + gain / loss)).iloc[-1])
-
+            h20, l20 = float(df_tw["High"].iloc[-20:].max()), float(df_tw["Low"].iloc[-20:].min())
             h60, l60 = float(df_tw["High"].iloc[-60:].max()), float(df_tw["Low"].iloc[-60:].min())
             pos_pct = (cc - l60) / max(h60 - l60, 1.0) * 100
             is_bear = cc < m60
@@ -1274,16 +1271,25 @@ def handle_text(user_text, user_id):
                 env = "🚨 空頭防守（季線之下，嚴控持股 ≤ 3 成）"
                 wave_desc = "空頭 B 浪反彈（遇壓宜減碼）" if cc >= m5 else "空頭 C 浪修正（靜待底部止跌）"
 
-            return say(f"📊 台股加權指數即時分析\n"
-                       f"━━━━━━━━━━━━━━\n"
-                       f"• 最新點位：{cc:,.0f} ({pct:+.2f}%)\n"
-                       f"• 5日線：{m5:,.0f}（{'站上' if cc >= m5 else '跌破'}）\n"
-                       f"• 月線(20MA)：{m20:,.0f}（{'站上' if cc >= m20 else '跌破'}）\n"
-                       f"• 季線(60MA)：{m60:,.0f}（{'站上' if cc >= m60 else '跌破'}）\n"
-                       f"• 大盤 RSI(14)：{rsi_tw:.1f}（60日位階 {pos_pct:.0f}%）\n"
-                       f"• 波浪位階：🌊 {wave_desc}\n"
-                       f"━━━━━━━━━━━━━━\n"
-                       f"🎯 操作策略：{env}")
+            res1 = m20 if cc < m20 else (h20 if cc < h20 else m60)
+            res2 = m60 if cc < m60 else h60
+            sup1 = m5 if cc >= m5 else (m20 if cc >= m20 else l20)
+
+            txt = (f"📊 台股加權指數即時分析\n"
+                   f"━━━━━━━━━━━━━━\n"
+                   f"• 最新點位：{cc:,.0f}（{chg:+,.0f} 點 / {pct:+.2f}%）\n"
+                   f"• 上檔壓力：{res1:,.0f}（短壓）／ {res2:,.0f}（大壓）\n"
+                   f"• 下檔支撐：{sup1:,.0f}（短撐）／ {l20:,.0f}（20日低）\n"
+                   f"• 波浪位階：🌊 {wave_desc}\n"
+                   f"━━━━━━━━━━━━━━\n"
+                   f"🎯 操作策略：{env}")
+
+            base_url = (os.environ.get("RENDER_EXTERNAL_URL") or "https://onrender.com").rstrip("/")
+            chart_url = f"{base_url}/chart/TWII.png?t={int(time.time())}"
+            return [
+                {"type": "text", "text": txt},
+                {"type": "image", "originalContentUrl": chart_url, "previewImageUrl": chart_url}
+            ]
         except Exception as e:
             return say(f"大盤資料讀取失敗：{e}")
 
@@ -1485,13 +1491,29 @@ def serve_stock_chart(sid):
 
     sid = re.sub(r"[^0-9A-Za-z]", "", sid)
     df = None
-    for suf in (".TW", ".TWO"):
-        tmp = yf.download(f"{sid}{suf}", period="1y", progress=False)
-        if not tmp.empty:
-            if isinstance(tmp.columns, pd.MultiIndex):
-                tmp.columns = tmp.columns.get_level_values(0)
-            df = tmp
-            break
+    sid = re.sub(r"[^0-9A-Za-z]", "", sid)
+    df = None
+    if sid.upper() == "TWII":
+        try:
+            tmp = yf.download("^TWII", period="1y", progress=False)
+            if not tmp.empty:
+                if isinstance(tmp.columns, pd.MultiIndex):
+                    tmp.columns = tmp.columns.get_level_values(0)
+                df = tmp.dropna(subset=["Close"])
+                rt_tw = fetch_realtime_quote("t00")
+                if rt_tw and rt_tw.get("price"):
+                    df["Volume"] = df["Volume"].astype(float)
+                    df = _merge_live(df, rt_tw)
+        except Exception:
+            pass
+    else:
+        for suf in (".TW", ".TWO"):
+            tmp = yf.download(f"{sid}{suf}", period="1y", progress=False)
+            if not tmp.empty:
+                if isinstance(tmp.columns, pd.MultiIndex):
+                    tmp.columns = tmp.columns.get_level_values(0)
+                df = tmp
+                break
     if df is not None and not df.empty:
         rt = fetch_realtime_quote(sid)
         if rt and rt.get("price"):
