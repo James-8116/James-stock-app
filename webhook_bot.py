@@ -1271,11 +1271,12 @@ def handle_text(user_text, user_id):
                 env = "🚨 空頭防守（季線之下，嚴控持股 ≤ 3 成）"
                 wave_desc = "空頭 B 浪反彈（遇壓宜減碼）" if cc >= m5 else "空頭 C 浪修正（靜待底部止跌）"
 
-            res1 = m20 if cc < m20 else (h20 if cc < h20 else m60)
-            res2 = m60 if cc < m60 else h60
+            cands = sorted([x for x in (m20, m60, h20, h60) if x > cc])
+            res1 = cands[0] if len(cands) >= 1 else h60
+            res2 = cands[1] if len(cands) >= 2 else max(h60, m60)
             sup1 = m5 if cc >= m5 else (m20 if cc >= m20 else l20)
 
-            base_url = (os.environ.get("RENDER_EXTERNAL_URL") or "https://onrender.com").rstrip("/")
+            base_url = (os.environ.get("RENDER_EXTERNAL_URL") or ("https://james-stock-app." + "onrender.com")).rstrip("/")
             chart_url = f"{base_url}/chart/TWII.png?t={int(time.time())}"
 
             bubble = {
