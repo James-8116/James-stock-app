@@ -1275,21 +1275,28 @@ def handle_text(user_text, user_id):
             res2 = m60 if cc < m60 else h60
             sup1 = m5 if cc >= m5 else (m20 if cc >= m20 else l20)
 
-            txt = (f"📊 台股加權指數即時分析\n"
-                   f"━━━━━━━━━━━━━━\n"
-                   f"• 最新點位：{cc:,.0f}（{chg:+,.0f} 點 / {pct:+.2f}%）\n"
-                   f"• 上檔壓力：{res1:,.0f}（短壓）／ {res2:,.0f}（大壓）\n"
-                   f"• 下檔支撐：{sup1:,.0f}（短撐）／ {l20:,.0f}（20日低）\n"
-                   f"• 波浪位階：🌊 {wave_desc}\n"
-                   f"━━━━━━━━━━━━━━\n"
-                   f"🎯 操作策略：{env}")
-
             base_url = (os.environ.get("RENDER_EXTERNAL_URL") or "https://onrender.com").rstrip("/")
             chart_url = f"{base_url}/chart/TWII.png?t={int(time.time())}"
-            return [
-                {"type": "text", "text": txt},
-                {"type": "image", "originalContentUrl": chart_url, "previewImageUrl": chart_url}
-            ]
+
+            bubble = {
+                "type": "bubble", "size": "mega",
+                "header": BOX([
+                    T("📊 台股加權指數即時分析", "md", weight="bold", color="#FFFFFF"),
+                    T(f"最新：{cc:,.0f}（{chg:+,.0f} 點 / {pct:+.2f}%）", "sm", weight="bold", color="#FDE047" if chg >= 0 else "#86EFAC", margin="xs")
+                ], backgroundColor="#1E293B", paddingAll="14px"),
+                "hero": {
+                    "type": "image", "url": chart_url, "size": "full", "aspectRatio": "4:3", "aspectMode": "fit",
+                    "action": {"type": "uri", "uri": chart_url}
+                },
+                "body": BOX([
+                    T(f"• 上檔壓力：{res1:,.0f}（短壓）／ {res2:,.0f}（大壓）", "xs", color="#0F172A", wrap=True),
+                    T(f"• 下檔支撐：{sup1:,.0f}（短撐）／ {l20:,.0f}（20日低）", "xs", color="#0F172A", wrap=True, margin="xs"),
+                    T(f"• 波浪位階：🌊 {wave_desc}", "xs", color="#1E40AF", wrap=True, margin="xs"),
+                    {"type": "separator", "margin": "sm", "color": "#E2E8F0"},
+                    T(f"🎯 操作策略：{env}", "xs", weight="bold", color="#B91C1C" if is_bear else "#15803D", wrap=True, margin="sm")
+                ], paddingAll="12px")
+            }
+            return {"type": "flex", "altText": f"📊 台股加權指數 {cc:,.0f} ({chg:+,.0f}點)", "contents": bubble}
         except Exception as e:
             return say(f"大盤資料讀取失敗：{e}")
 
