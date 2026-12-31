@@ -1187,18 +1187,18 @@ def alert_main():
         return
 
     state = load_alert_state(today)
-    # 同檔股票當日同方向（buy / sell）只主動推播 1 次，徹底防止洗版與額度浪費
     sent = set()
     for s_key in state.get("sent", []):
         parts = s_key.split("|")
         if len(parts) >= 2:
             sent.add(f"{parts[0]}|{parts[1]}")
 
-    df_map = download_history(list(quotes.keys()), period="1y")
-    twii = fetch_twii()
-    is_bear = twii["bear"] if twii else False
+    df_map = download_all([f"{c}{quotes[c]['suffix']}" for c in quotes])
+    twii = get_twii(60)
+    is_bear = bool(twii and twii["close"] < twii["ma60"])
 
     picks_map = {}
+    picks_file = os.path.join(BASE_DIR, "daily_picks.json")
     if GH_TOKEN and GH_REPO:
         try:
             r_pk = requests.get(f"{GH_API_BASE}{GH_REPO}/contents/daily_picks.json",
@@ -1208,9 +1208,9 @@ def alert_main():
                 picks_map = pk_json.get("picks", {}) if isinstance(pk_json, dict) else {}
         except Exception:
             pass
-    if not picks_map and os.path.exists(PICKS_FILE):
+    if not picks_map and os.path.exists(picks_file):
         try:
-            with open(PICKS_FILE, encoding="utf-8") as f:
+            with open(picks_file, encoding="utf-8") as f:
                 pk_json = json.load(f)
             picks_map = pk_json.get("picks", {}) if isinstance(pk_json, dict) else {}
         except Exception:
@@ -1220,12 +1220,13 @@ def alert_main():
     hist_list = state.setdefault("history", [])
     hist_keys = {"|".join(h.split("|")[:3]) + "|" + h.split("|")[4] for h in hist_list if len(h.split("|")) >= 5}
     hist_changed = False
+    vf = volume_factor(now)
 
     for code, q in quotes.items():
-        df = df_map.get(code)
+        df = df_map.get(code + q["suffix"])
         if df is None or len(df) < 35:
             continue
-        df = merge_live(df, q)
+        df = merge_live(df, q, vf)
         is_etf = code.startswith("00")
         ft = lambda v: fmt_tick(v, is_etf)
         name = q["name"] or code
