@@ -1069,7 +1069,7 @@ def load_alert_state(today):
     return {"date": today, "sent": []}
 
 def build_alert_payload(items, twii, now, history=None):
-    """items: [(代號, 名稱, 現價文字, 類型, 標籤, 說明)] -> 同檔同方向合併，並在下方附上今日所有出現過的訊號與買賣價"""
+    """items: [(代號, 名稱, 現價文字, 類型, 標籤, 說明)] -> 點擊股票看K線、右側「＋」加自選、底部一鍵全加"""
     grouped = {}
     for code, name, px, kind, tag, detail in items:
         gk = (code, kind)
@@ -1085,18 +1085,28 @@ def build_alert_payload(items, twii, now, history=None):
     for g in merged_list[:15]:
         buy = g["kind"] == "buy"
         tag_str = " / ".join(g["tags"])
+        # 點擊左側股票名稱或價格，直接送出代號查詢 K 線診斷圖
+        act_chart = {"type": "message", "label": f"查詢 {g['code']}", "text": g["code"]}
+        # 右側獨立「＋」按鈕，點擊直接加入自選股
+        add_btn = BOX(
+            [T("＋", "xs", weight="bold", color="#FFFFFF", align="center")],
+            flex=0, width="26px", margin="sm", backgroundColor="#0F766E",
+            cornerRadius="4px", paddingAll="3px", alignItems="center", justifyContent="center",
+            action={"type": "message", "label": f"新增 {g['code']}", "text": f"新增 {g['code']}"}
+        )
         rows.append(BOX([
-            BOX([T(f"{'🟢買' if buy else '🔴賣'} {g['code']} {g['name']}", weight="bold", color="#0F172A", flex=5, wrap=True),
-                 T(g["px"], "xs", weight="bold", color="#DC2626" if "+" in g["px"] else "#16A34A", align="end", flex=4, adjustMode="shrink-to-fit")],
-                "horizontal", alignItems="center"),
-            T(tag_str, color="#B91C1C" if buy else "#15803D", weight="bold", margin="xs", wrap=True),
-            *([T(g["detail"], "xs", color="#475569", margin="xs", wrap=True)] if g["detail"] else []),
+            BOX([
+                T(f"{'🟢買' if buy else '🔴賣'} {g['code']} {g['name']}", weight="bold", color="#0F172A", flex=5, wrap=True, action=act_chart),
+                T(g["px"], "xs", weight="bold", color="#DC2626" if "+" in g["px"] else "#16A34A", align="end", flex=4, adjustMode="shrink-to-fit", action=act_chart),
+                add_btn
+            ], "horizontal", alignItems="center"),
+            T(tag_str, color="#B91C1C" if buy else "#15803D", weight="bold", margin="xs", wrap=True, action=act_chart),
+            *([T(g["detail"], "xs", color="#475569", margin="xs", wrap=True, action=act_chart)] if g["detail"] else []),
         ], margin="md", paddingAll="8px", backgroundColor="#F8FAFC", cornerRadius="6px"))
 
-    # 下方連在一起顯示「今日盤中已出現訊號累計（含買進價／賣出價）」
-    # 下方連在一起顯示「今日盤中已出現訊號累計（同檔同方向自動合併成一行，保留首次觸發價）」
+    # 下方連在一起顯示「今日盤中已出現訊號累計（點擊任一列也可直接看 K 線圖）」
     if history:
-        hist_rows = [T("📌 今日盤中已出現訊號累計", "xs", weight="bold", color="#0F172A")]
+        hist_rows = [T("📌 今日盤中已出現訊號累計（點列看K線）", "xs", weight="bold", color="#0F172A")]
         hist_merged = {}
         for h in history:
             parts = h.split("|")
@@ -1112,20 +1122,36 @@ def build_alert_payload(items, twii, now, history=None):
             act_label = "買進價" if item["kind"] == "buy" else "賣出價"
             col = "#B91C1C" if item["kind"] == "buy" else "#15803D"
             tags_txt = "/".join(item["tags"])
-            hist_rows.append(T(f"{icon} {item['code']} {item['name']}｜{act_label} {item['px']} ({tags_txt})", "xs", color=col, margin="xs", wrap=True))
+            hist_rows.append(T(
+                f"{icon} {item['code']} {item['name']}｜{act_label} {item['px']} ({tags_txt})",
+                "xs", color=col, margin="xs", wrap=True,
+                action={"type": "message", "label": f"查詢 {item['code']}", "text": item["code"]}
+            ))
         if len(hist_rows) > 1:
             rows.append({"type": "separator", "margin": "md"})
             rows.append(BOX(hist_rows, margin="md", paddingAll="8px", backgroundColor="#F1F5F9", cornerRadius="6px"))
 
-    codes = ",".join(dict.fromkeys(g["code"] for g in merged_list))
+    unique_codes = list(dict.fromkeys(g["code"] for g in merged_list))
+    codes_csv = ",".join(unique_codes)
+    footer_btns = []
+    if unique_codes:
+        footer_btns.append({
+            "type": "button", "style": "primary", "color": "#0F766E", "height": "sm",
+            "action": {"type": "message", "label": f"➕ 一鍵全部加入自選 ({len(unique_codes)}檔)", "text": f"新增 {' '.join(unique_codes)}"}
+        })
+    footer_btns.append({
+        "type": "button", "style": "primary", "color": "#2563EB", "height": "sm",
+        "margin": "sm" if unique_codes else "none",
+        "action": {"type": "uri", "label": "📈 開啟看板", "uri": f"{APP_URL}/?watch={codes_csv}"}
+    })
+
     bubble = {
         "type": "bubble", "size": "mega",
         "header": BOX([T("🔔 盤中買賣訊號", "md", weight="bold", color="#FFFFFF"),
                        T(f"推播時間：{now:%Y/%m/%d %H:%M}", "xs", color="#E2E8F0", margin="xs")],
                       backgroundColor="#7C2D12", paddingAll="14px"),
         "body": BOX(rows),
-        "footer": BOX([{"type": "button", "style": "primary", "color": "#2563EB", "height": "sm",
-                        "action": {"type": "uri", "label": "📈 開啟看板", "uri": f"{APP_URL}/?watch={codes}"}}]),
+        "footer": BOX(footer_btns, spacing="sm"),
     }
     return {"to": LINE_USER_ID, "messages": [{"type": "flex", "altText": f"🔔 盤中買賣訊號 {len(merged_list)} 檔（{now:%H:%M}）", "contents": bubble}]}
 
