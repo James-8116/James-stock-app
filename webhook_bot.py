@@ -1318,11 +1318,14 @@ def handle_text(user_text, user_id):
             last_bar_date = df_tw.index[-1].strftime("%Y-%m-%d")
 
             cc = float(rt_tw["price"]) if (rt_tw and rt_tw.get("price")) else float(cl.iloc[-1])
-            # 昨收基準：優先取證交所 MIS 昨收 y；若無則取歷史日K「非今日」的最後一根收盤價（絕不用 Yahoo 錯誤的 previousClose）
-            if rt_tw and rt_tw.get("yesterday") and abs(float(rt_tw["yesterday"]) - cc) / cc < 0.08 and rt_tw.get("date") == today_str:
+            # 昨收基準：嚴格過濾出「日期小於今日」的最後一根收盤價（確保為 12/30 昨收 39,075.91，絕不抓錯前天或 Yahoo 延遲昨收）
+            past_bars = cl[df_tw.index.strftime("%Y-%m-%d") < today_str]
+            if len(past_bars) > 0:
+                pc = float(past_bars.iloc[-1])
+            elif rt_tw and rt_tw.get("yesterday") and float(rt_tw["yesterday"]) > 0:
                 pc = float(rt_tw["yesterday"])
             else:
-                pc = float(cl.iloc[-2]) if last_bar_date == today_str else float(cl.iloc[-1])
+                pc = float(cl.iloc[-2])
 
             chg = cc - pc
             pct = chg / pc * 100
