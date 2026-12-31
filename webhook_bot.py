@@ -1809,12 +1809,17 @@ def serve_stock_chart(sid):
                 else:
                     peak_p = max(peak_p, hi_i)
                     atr_v = float(df["High"].iloc[max(0, i - 13):i + 1].sub(df["Low"].iloc[max(0, i - 13):i + 1]).mean())
-                    dyn_trig = min(max((atr_v / max(entry_p, 1e-6)) * 2.8, 0.065), 0.14)
+                    atr_pct = atr_v / max(entry_p, 1e-6)
+                    trend_mult = 0.80 if entry_p < m60 else 1.0
+                    dyn_trig = atr_pct * 2.2 * trend_mult
+                    high_trig = atr_pct * 3.3 * trend_mult
                     armed = peak_p >= entry_p * (1 + dyn_trig)
-                    hit_trail = armed and (ci < m20 * 0.995 or ci <= peak_p - atr_v * 3.2) and ci < cp
-                    hit_top = armed and any(k in t for t in s_tags for k in ("夜星", "吞噬", "避雷針", "M頭", "破月線")) and ci < oi
-                    hit_stop = ci <= entry_p * 0.935 or li <= entry_p * 0.895
-                    if hit_trail or hit_top or hit_stop:
+                    high_profit = peak_p >= entry_p * (1 + high_trig)
+                    hit_lock_high = high_profit and (ci < m5 or ci <= peak_p - atr_v * 1.4) and ci < cp
+                    hit_trail = armed and (ci < m20 * 0.995 or ci <= peak_p - atr_v * 2.6) and ci < cp
+                    hit_top = armed and any(k in t for t in s_tags for k in ("夜星", "吞噬", "避雷針", "M頭", "破月線", "爆量長黑")) and ci < oi
+                    hit_stop = ci <= entry_p - atr_v * 2.2 or li <= entry_p - atr_v * 3.2
+                    if hit_lock_high or hit_trail or hit_top or hit_stop:
                         ax.scatter(idx, hi_i * 1.015, marker="v", color="#10B981", s=75, zorder=5)
                         sell_pts.append((idx, hi_i, ci))
                         holding = False
