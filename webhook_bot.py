@@ -200,7 +200,7 @@ def get_stock_name(stock_id):
 
     return STOCK_NAME_CACHE.get(stock_id, stock_id)
 def get_big_holder_diff(sid):
-    """查詢 FinMind 免費開放的近20日法人累計與近5日融資增減，判斷主力有沒有跑掉"""
+    """FinMind 查近 20 日三大法人買賣超與近 5 日融資增減（相容原有 (inst20, mdiff5) 回傳格式）"""
     if not FINMIND_TOKEN or not str(sid).isdigit() or str(sid).startswith("00"):
         return None
     try:
@@ -219,7 +219,10 @@ def get_big_holder_diff(sid):
             inst20 = int(round(df_i[df_i["date"].isin(d20)]["net"].sum()))
         if r_m.get("msg") == "success" and r_m.get("data"):
             df_m = pd.DataFrame(r_m["data"]).sort_values("date")
-            if len(df_m) >= 6:
+            if "MarginPurchaseTodayBalance" in df_m.columns and "MarginPurchaseYesterdayBalance" in df_m.columns:
+                df_m["m_diff"] = df_m["MarginPurchaseTodayBalance"] - df_m["MarginPurchaseYesterdayBalance"]
+                mdiff5 = int(round(df_m.tail(5)["m_diff"].sum()))
+            elif len(df_m) >= 6:
                 mdiff5 = int(df_m["MarginPurchaseTodayBalance"].iloc[-1] - df_m["MarginPurchaseTodayBalance"].iloc[-6])
         return inst20, mdiff5
     except Exception:
@@ -893,9 +896,18 @@ def build_stock_reply_card(s, in_watchlist=False):
     bh = get_big_holder_diff(sid) if not is_etf else None
     if bh:
         inst20, mdiff5 = bh
-        big_color = "#D32F2F" if inst20 > 0 else ("#2E7D32" if inst20 < 0 else "#475569")
-        big_tag = "✅波段吃貨" if (inst20 > 0 and mdiff5 <= 0) else ("⚠️主力撤出(有跑)" if inst20 < 0 else "籌碼換手")
-        big_text = f"👥 20日法人：{inst20:+,}張｜{big_tag}\n💳 融資近5日：{mdiff5:+,}張"
+        inst5 = inst or 0
+        if inst5 > 0 and inst20 > 0 and mdiff5 < 0:
+            big_tag, big_color = "🔥主力波段吃貨＋散戶下車", "#D32F2F"
+        elif inst5 > 0 and mdiff5 < 0:
+            big_tag, big_color = "🟢主力吃貨／散戶退場", "#D32F2F"
+        elif inst5 < 0 and inst20 < 0 and mdiff5 > 0:
+            big_tag, big_color = "⚠️主力倒貨／散戶接刀", "#2E7D32"
+        elif inst5 < 0 and inst20 < 0:
+            big_tag, big_color = "🔴法人持續調節賣超", "#2E7D32"
+        else:
+            big_tag, big_color = "🟡法人與融資多空換手", "#D97706"
+        big_text = f"🏦 20日法人：{inst20:+,}張｜{big_tag}\n💳 散戶融資近5日：{mdiff5:+,}張"
     else:
         big_color, big_text = "#475569", "👥 籌碼動向：ETF無融資分級" if is_etf else "👥 籌碼動向：盤後更新中"
     
