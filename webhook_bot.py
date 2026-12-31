@@ -902,7 +902,7 @@ def build_stock_reply_card(s, in_watchlist=False):
     high_str = f"{_sm.group(1)}元" if _sm else "-"
 
     render_url = os.environ.get("RENDER_EXTERNAL_URL", "https://" + "james-stock-app" + ".onrender.com").rstrip("/")
-    chart_img_url = f"{render_url}/chart/{sid}.png?t={int(time.time() // 60)}"
+    chart_img_url = f"{render_url}/chart/{sid}.png?t={int(time.time())}"
     try:
         serve_stock_chart(sid)
     except Exception:
@@ -1861,9 +1861,9 @@ def serve_stock_chart(sid):
                 )
 
             used_boxes = []
-            for bi, bl, bc in buy_pts[-2:]:
+            for bi, bl, bc in buy_pts[-1:]:
                 _place_smart_label(bi, bl, f"▲ {'買進' if has_zh else 'BUY'} {ft(bc)}", True, used_boxes)
-            for si, sh, sc in sell_pts[-2:]:
+            for si, sh, sc in sell_pts[-1:]:
                 _place_smart_label(si, sh, f"▼ {'賣出' if has_zh else 'SELL'} {ft(sc)}", False, used_boxes)
             if holding and buy_pts:
                 ax.text(0.98, 0.04, f"{'抱牢中 成本' if has_zh else 'HOLD'} {ft(buy_pts[-1][2])}",
