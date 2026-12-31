@@ -968,7 +968,7 @@ def build_stock_reply_card(s, in_watchlist=False):
             wl_btn,
             msg_btn("🔍 掃描自選股", "掃描", style="primary", color="#2563EB"),
             {"type": "button", "style": "primary", "color": "#00897B", "height": "sm",
-             "action": {"type": "uri", "label": f"⚡ 富邦下單 {sid}", "uri": "https://fbs.com." + "tw/MobileMessage/Index"}}
+             "action": {"type": "uri", "label": f"⚡ 富邦下單 {sid}", "uri": "https://www.fbs.com." + "tw/MobileMessage?openExternalBrowser=1"}}
         ], "horizontal", spacing="sm", paddingAll="12px"),
     }
     return {"type": "flex", "altText": f"{sid} {s['name']} 三引擎診斷報告", "contents": bubble}
