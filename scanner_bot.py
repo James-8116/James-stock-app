@@ -912,70 +912,81 @@ def merge_live(df, q, vol_factor=1.0):
 
 
 def sim_swing_exit(df):
-    """ATR 自適應動態分批停利（+8% ~ +22% 自動變動）＋移動保本抱波段：達動態停利先賣一半，餘抱守 5日線"""
+    """與 K 線圖表 100% 同步：左側低接＋順勢突破一買配一賣，漲逾 2.5x ATR 啟動動態移動停利（跌破 5日線或回吐 2.2x ATR 才賣）"""
     lb = min(60, len(df))
     if len(df) < 65:
         return []
     sub = df.iloc[-lb:]
     off, gap_min = len(df) - lb, max(3, lb // 12)
-    _, st_dir_full = calc_supertrend(df, period=10, multiplier=3.0)
-    ma5_full = df["Close"].rolling(5).mean()
-    ma60_full = df["Close"].rolling(60).mean()
+    close_s = df["Close"]
+    ma5_full = close_s.rolling(5).mean()
+    ma20_full = close_s.rolling(20).mean()
+    ma60_full = close_s.rolling(60).mean()
+    ma120_full = close_s.rolling(120).mean()
+    ma240_full = close_s.rolling(240).mean()
+    vol_ma5_full = df["Volume"].rolling(5).mean()
     atr_full = calc_atr(df, 14)
 
-    holding, half_sold = False, False
-    entry_p, entry_idx, peak_p, dyn_tp = 0.0, 0, 0.0, R["take_profit"]
+    holding = False
+    entry_p, peak_p = 0.0, 0.0
     last_bx_idx, last_sx_idx = -999, -999
     today_reasons = []
 
     for idx in range(lb):
-        if off + idx < 60:
+        i = off + idx
+        if i < 60:
             continue
-        sl = df.iloc[:off + idx + 1]
-        cur_c, cur_h = float(sub["Close"].iloc[idx]), float(sub["High"].iloc[idx])
-        cur_ma5 = float(ma5_full.iloc[off + idx])
-        cur_ma60 = float(ma60_full.iloc[off + idx])
-        b, _ = detect_patterns(sl, True)
-        if int(st_dir_full.iloc[off + idx]) == 1 and int(st_dir_full.iloc[off + idx - 1]) == -1:
-            b = ["ST翻綠"] + b
+        sl = df.iloc[:i + 1]
+        cur_c, cur_o, cur_h, cur_l = float(sub["Close"].iloc[idx]), float(sub["Open"].iloc[idx]), float(sub["High"].iloc[idx]), float(sub["Low"].iloc[idx])
+        prev_c = float(close_s.iloc[i - 1])
+        m5 = float(ma5_full.iloc[i])
+        m20 = float(ma20_full.iloc[i])
+        m60 = float(ma60_full.iloc[i])
+        m120 = float(ma120_full.iloc[i]) if not pd.isna(ma120_full.iloc[i]) else m60
+        m240 = float(ma240_full.iloc[i]) if (len(df) >= 240 and not pd.isna(ma240_full.iloc[i])) else None
+        h60 = float(df["High"].iloc[max(0, i - 59):i + 1].max())
+        l60 = float(df["Low"].iloc[max(0, i - 59):i + 1].min())
+        sw = max(h60 - l60, 1e-6)
+        f6, f7 = h60 - sw * 0.618, h60 - sw * 0.786
+        vr = float(df["Volume"].iloc[i]) / max(float(vol_ma5_full.iloc[i]), 1.0)
         s = detect_sell(sl)
 
-        if not holding and b and (idx - last_bx_idx >= gap_min):
-            holding, half_sold = True, False
-            entry_p, entry_idx, peak_p = cur_c, idx, cur_c
-            # 依進場當下 ATR 波動率＋多空位階自動算出動態半倉停利比例（+8.0% ~ +22.0%）
-            atr_v = float(atr_full.iloc[off + idx])
-            atr_pct = (atr_v / max(cur_c, 1e-6)) if not pd.isna(atr_v) else 0.025
-            raw_tp = min(max(atr_pct * 4.2, 0.08), 0.22)
-            dyn_tp = round(raw_tp * (0.85 if cur_c < cur_ma60 else 1.0), 3)
-            last_bx_idx = idx
-        elif holding:
+        if not holding:
+            near_sup = (
+                abs(cur_l - f6) / f6 <= 0.028 or abs(cur_c - f6) / f6 <= 0.028 or
+                abs(cur_l - f7) / f7 <= 0.035 or abs(cur_c - f7) / f7 <= 0.035 or
+                abs(cur_l - m60) / m60 <= 0.025 or
+                abs(cur_l - m120) / m120 <= 0.035 or
+                (m240 is not None and abs(cur_l - m240) / m240 <= 0.035) or
+                cur_l <= l60 * 1.015
+            )
+            left_turn = near_sup and cur_c > cur_o and cur_c >= m5 * 0.992 and (cur_c > prev_c or (cur_c - cur_o) / max(cur_o, 1e-6) >= 0.01)
+            right_bo = (cur_c > m20 and cur_c > m60) and cur_c > cur_o and (cur_c - prev_c) / max(prev_c, 1e-6) >= 0.018 and vr >= 1.2
+            if not s and (left_turn or right_bo) and (idx - last_bx_idx >= gap_min):
+                holding = True
+                entry_p, peak_p = cur_c, cur_h
+                last_bx_idx = idx
+        else:
             peak_p = max(peak_p, cur_h)
-            sell_reasons = list(s)
-            full_exit = False
+            atr_v = float(atr_full.iloc[i]) if not pd.isna(atr_full.iloc[i]) else entry_p * 0.025
+            dyn_trig = min(max((atr_v / max(entry_p, 1e-6)) * 2.5, 0.055), 0.12)
+            armed = peak_p >= entry_p * (1 + dyn_trig)
+            trail_stop = max(entry_p * 1.015, m5 * 0.992, peak_p - atr_v * 2.2)
+            hit_trail = armed and cur_c < m5 and cur_c <= trail_stop
+            hit_top = armed and bool(s) and cur_c < cur_o
+            hit_stop = cur_c <= entry_p * 0.935 or cur_l <= entry_p * 0.895
 
-            if cur_c <= entry_p * (1 - R["close_stop"]):
-                sell_reasons.append(f"停損(-{R['close_stop']*100:.1f}%)")
-                full_exit = True
-            elif not half_sold and peak_p >= entry_p * (1 + R["be_trigger"]) and cur_c <= entry_p * (1 + R["be_lock"]):
-                sell_reasons.append("保本出")
-                full_exit = True
-            elif not half_sold and cur_c >= entry_p * (1 + dyn_tp):
-                # 首次達動態停利門檻：先賣一半落袋，剩餘部位繼續沿 5日線抱波段
-                half_sold = True
-                if idx == lb - 1:
-                    today_reasons.append((f"動態達標賣一半(+{dyn_tp*100:.1f}%｜餘抱守5日線)", entry_p))
-            elif half_sold and (cur_c < cur_ma5 or cur_c <= peak_p * 0.955):
-                # 剩餘半倉：跌破 5日線 或 從波段最高點回吐超過 4.5% 才全數獲利了結
-                sell_reasons.append("餘倉移動停利(破5日線/回吐)")
-                full_exit = True
-            elif idx - entry_idx >= R["max_hold"]:
-                sell_reasons.append(f"到期({R['max_hold']}日)")
-                full_exit = True
+            sell_reasons = []
+            if hit_stop:
+                sell_reasons.append(f"動態停損(-{R['close_stop']*100:.1f}%)")
+            elif hit_top:
+                sell_reasons.extend(s)
+            elif hit_trail:
+                sell_reasons.append(f"動態移動停利(破5日線/回吐2.2xATR)")
 
-            if sell_reasons and (full_exit or idx - last_sx_idx >= gap_min):
+            if sell_reasons and (idx - last_sx_idx >= gap_min):
                 last_sx_idx = idx
-                holding, half_sold = False, False
+                holding = False
                 if idx == lb - 1:
                     today_reasons = [(r, entry_p) for r in sell_reasons]
     return today_reasons
