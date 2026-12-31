@@ -525,41 +525,32 @@ def render_chart(df, title):
             near_sup = (
                 abs(cur_l - f6) / f6 <= 0.028 or abs(cur_c - f6) / f6 <= 0.028 or
                 abs(cur_l - f7) / f7 <= 0.035 or abs(cur_c - f7) / f7 <= 0.035 or
+                abs(cur_l - cur_ma60) / cur_ma60 <= 0.025 or
                 abs(cur_l - cur_ma120) / cur_ma120 <= 0.035 or
                 (cur_ma240 is not None and abs(cur_l - cur_ma240) / cur_ma240 <= 0.035) or
                 cur_l <= l60 * 1.015
             )
             left_turn = near_sup and cur_c > cur_o and cur_c >= cur_ma5 * 0.992 and (cur_c > prev_c or (cur_c - cur_o) / max(cur_o, 1e-6) >= 0.01)
-            right_bo = (cur_c > cur_ma20 > cur_ma60) and cur_c > cur_o and (cur_c - prev_c) / max(prev_c, 1e-6) >= 0.018 and vr >= 1.2
+            right_bo = (cur_c > cur_ma20 and cur_c > cur_ma60) and cur_c > cur_o and (cur_c - prev_c) / max(prev_c, 1e-6) >= 0.018 and vr >= 1.2
             if not s and (left_turn or right_bo) and (not bx or idx - ds.index(bx[-1]) >= gap_min):
                 bx.append(ds[idx]); by.append(cur_l * 0.982); bt.append(f"買進 {cur_c:.1f}")
                 holding, half_sold = True, False
                 entry_p, entry_idx, peak_p = cur_c, idx, cur_c
                 atr_v = float(atr_all.iloc[i])
                 atr_pct = (atr_v / max(cur_c, 1e-6)) if not pd.isna(atr_v) else 0.025
-                raw_tp = min(max(atr_pct * 4.2, 0.08), 0.22)
-                dyn_tp = round(raw_tp * (0.85 if cur_c < cur_ma60 else 1.0), 3)
+                dyn_tp = min(max(atr_pct * 2.5, 0.055), 0.12)
         else:
             peak_p = max(peak_p, cur_h)
-            full_exit = False
-            hit_reb_tp = (entry_p < cur_ma20 and cur_h >= cur_ma20 * 0.995 and cur_c < cur_o and cur_c >= entry_p * 1.02)
+            atr_v = float(atr_all.iloc[i]) if not pd.isna(atr_all.iloc[i]) else entry_p * 0.025
+            armed = peak_p >= entry_p * (1 + dyn_tp)
+            trail_stop = max(entry_p * 1.015, cur_ma5 * 0.992, peak_p - atr_v * 2.2)
+            hit_trail = armed and cur_c < cur_ma5 and cur_c <= trail_stop
+            hit_top = armed and s and cur_c < cur_o
+            hit_stop = cur_c <= entry_p * 0.935 or cur_l <= entry_p * 0.895
 
-            if cur_c <= entry_p * (1 - R["close_stop"]) or cur_l <= entry_p * (1 - R["disaster_stop"]):
-                full_exit = True
-            elif not half_sold and peak_p >= entry_p * (1 + R["be_trigger"]) and cur_c <= max(entry_p * (1 + R["be_lock"]), cur_ma5):
-                full_exit = True
-            elif not half_sold and (cur_c >= entry_p * (1 + dyn_tp) or hit_reb_tp):
-                half_sold = True
-                sx.append(ds[idx]); sy.append(cur_h * 1.018); stxt.append(f"賣一半 {cur_h:.1f}")
-            elif half_sold and (cur_c < cur_ma5 or cur_c <= peak_p * 0.955):
-                full_exit = True
-            elif idx - entry_idx >= R["max_hold"] or (s and cur_c >= entry_p * 1.015):
-                full_exit = True
-
-            if full_exit:
+            if hit_trail or hit_top or hit_stop:
                 sx.append(ds[idx]); sy.append(cur_h * 1.018); stxt.append(f"賣出 {cur_h:.1f}")
                 holding, half_sold = False, False
-
 
     if bx:
         fig.add_trace(go.Scatter(x=bx, y=by, mode="markers" if compact else "markers+text", name="買點", **({"hovertext": bt, "hoverinfo": "text"} if compact else {"text": bt, "textposition": "bottom center", "textfont": dict(color="#DC2626", size=10)}), marker=dict(symbol="triangle-up", size=10, color="#EF4444")))
