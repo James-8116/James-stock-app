@@ -966,9 +966,7 @@ def build_stock_reply_card(s, in_watchlist=False):
         ], paddingAll="16px"),
         "footer": BOX([
             wl_btn,
-            msg_btn("🔍 掃描自選股", "掃描", style="primary", color="#2563EB"),
-            {"type": "button", "style": "primary", "color": "#00897B", "height": "sm",
-             "action": {"type": "uri", "label": f"⚡ 富邦下單 {sid}", "uri": "https://www.fbs.com." + "tw/MobileMessage?openExternalBrowser=1"}}
+            msg_btn("📋 掃描自選股", "掃描", style="primary", color="#2563EB")
         ], "horizontal", spacing="sm", paddingAll="12px"),
     }
     return {"type": "flex", "altText": f"{sid} {s['name']} 三引擎診斷報告", "contents": bubble}
@@ -1309,7 +1307,6 @@ def handle_text(user_text, user_id):
     """回傳要送出的 LINE 訊息（單一訊息 dict），無需回覆則回傳 None"""
     wl = get_user_watchlist(user_id)
     full = lambda pat: re.fullmatch(pat, user_text, re.IGNORECASE)
-   
     if full(r"(建立選單|設定選單|richmenu)"):
         return say(setup_rich_menu())
     if full(r"(大盤|大盤分析|加權|指數|twii)"):
@@ -1521,7 +1518,6 @@ def handle_text(user_text, user_id):
         return say(get_line_quota())
     if full(r"(清單|列表|自選清單|我的自選|list|help|\?|？|說明|指令)"):
         return say(format_watchlist_summary(wl))
-     
     if full(r"(重設自選|重置自選|恢復預設|reset)"):
         with _WL_LOCK:
             wl[:] = list(BASE_WATCHLIST)
@@ -1634,56 +1630,6 @@ def _process_event(ev):
     try:
         if user_id and ev.get("source", {}).get("type") == "user":
             _show_loading(user_id)
-            raw_in = ev["message"]["text"].strip()
-            if any(k in raw_in for k in ("今日精選", "一鍵加自選", "全部加入自選")):
-                import base64
-                picks_data = {}
-                gh_tk = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN", "")
-                gh_rp = os.environ.get("GITHUB_REPO") or os.environ.get("GH_REPO", "James-8116/James-stock-app")
-                if gh_tk:
-                    gr = requests.get(
-                        f"{''.join(['ht','tps://a','pi.git','hub.co','m/rep','os/'])}{gh_rp}/contents/daily_picks.json",
-                        headers={"Authorization": f"token {gh_tk}", "Accept": "application/vnd.github.v3+json"},
-                        timeout=6
-                    )
-                    if gr.status_code == 200:
-                        picks_data = json.loads(base64.b64decode(gr.json()["content"]).decode("utf-8"))
-                if not picks_data and os.path.exists("daily_picks.json"):
-                    with open("daily_picks.json", "r", encoding="utf-8") as f:
-                        picks_data = json.load(f)
-                all_p = (picks_data.get("engine_a") or []) + (picks_data.get("engine_b") or []) + (picks_data.get("engine_c") or [])
-                new_codes = []
-                for it in all_p:
-                    c = str(it.get("code", "")).strip()
-                    if c.isdigit() and len(c) == 4 and c not in new_codes:
-                        new_codes.append(c)
-                if not new_codes:
-                    for c in (picks_data.get("all_ids") or []):
-                        cs = str(c).strip()
-                        if cs.isdigit() and len(cs) == 4 and cs not in new_codes:
-                            new_codes.append(cs)
-                if not new_codes:
-                    send_line_reply(ev.get("replyToken"), user_id, [{"type": "text", "text": "⚠️ 目前雲端尚無今日精選名單，請先輸入「選股」掃描後再執行一鍵加入！"}])
-                    return
-                cur_wl = get_user_watchlist(user_id)
-                added, skipped = [], []
-                for c in new_codes:
-                    if c in cur_wl:
-                        skipped.append(c)
-                    elif len(cur_wl) < 30:
-                        cur_wl.append(c)
-                        added.append(c)
-                if added:
-                    save_watchlists()
-                res_lines = [f"✅ 今日精選一鍵同步完成（目前自選共 {len(cur_wl)}/30 檔）"]
-                if added:
-                    res_lines.append(f"➕ 新加入：{', '.join(added)}")
-                if skipped:
-                    res_lines.append(f"• 已在清單中：{', '.join(skipped)}")
-                res_lines.append("🔔 盤中警報與 Streamlit 看板已同步開始監控！")
-                send_line_reply(ev.get("replyToken"), user_id, [{"type": "text", "text": "\n".join(res_lines)}])
-                return
-            
         msg = handle_text(ev["message"]["text"].strip(), user_id)
     except Exception as e:
         print("處理訊息錯誤：", e)
