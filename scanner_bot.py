@@ -975,25 +975,28 @@ def collect_alerts(code, df, name, is_bear):
             res_tgt = m20 if cc < m20 else h20
             out.append(("sell", t, f"現價 {ft(cc)}｜反彈不過 {ft(res_tgt)} 建議減碼｜{stop_txt}"))
 
-    # 3. 買進型態訊號
-    buys, _ = detect_patterns(df, False)
-    _, st_dir = calc_supertrend(df, period=10, multiplier=3.0)
-    if int(st_dir.iloc[-1]) == 1 and int(st_dir.iloc[-2]) == -1:
-        buys = ["🟢ST翻綠"] + buys
+    # 🛡️ 互斥保護：若已觸發停利／停損或轉弱賣訊（out 不為空），不再發送買進訊號，避免自相矛盾
+    if not out:
+        # 3. 買進型態訊號
+        buys, _ = detect_patterns(df, False)
+        _, st_dir = calc_supertrend(df, period=10, multiplier=3.0)
+        if int(st_dir.iloc[-1]) == 1 and int(st_dir.iloc[-2]) == -1:
+            buys = ["🟢ST翻綠"] + buys
 
-    default_buy = f"{ft(cc * 0.99)}~{ft(cc * 1.005)}"
-    _, tgt_txt, _, _, lock = calc_dynamic_target(df, cc, m20, m60, is_etf)
-    if cc < m20:
-        default_sell = f"{tgt_txt}｜壓力 {res_hint} 分批落袋｜{lock}"
-    else:
-        default_sell = f"目標{tgt_txt}｜{lock}｜過壓看 {res_hint}｜守5日({ft(m5)})"
-    for t in buys:
-        out.append(("buy", t, f"買點 {default_buy} ｜ 停利 {default_sell} ｜ 防守 {stop_txt}"))
+        default_buy = f"{ft(cc * 0.99)}~{ft(cc * 1.005)}"
+        _, tgt_txt, _, _, lock = calc_dynamic_target(df, cc, m20, m60, is_etf)
+        if cc < m20:
+            default_sell = f"{tgt_txt}｜壓力 {res_hint} 分批落袋｜{lock}"
+        else:
+            default_sell = f"目標{tgt_txt}｜{lock}｜過壓看 {res_hint}｜守5日({ft(m5)})"
+        for t in buys:
+            out.append(("buy", t, f"買點 {default_buy} ｜ 停利 {default_sell} ｜ 防守 {stop_txt}"))
 
-    # 4. 三引擎進場訊號
-    for tag, hit in zip(("🚀引擎A", "📉引擎B", "🧲引擎C"), scan_stock(df, {"id": code, "name": name}, is_bear, 0, 0)):
-        if hit:
-            out.append(("buy", f"{tag} {hit['note']}", f"買點 {hit['buy']} ｜ 停利 {hit['sell']} ｜ 防守 {hit['stop']}"))
+        # 4. 三引擎進場訊號
+        for tag, hit in zip(("🚀引擎A", "📉引擎B", "🧲引擎C"), scan_stock(df, {"id": code, "name": name}, is_bear, 0, 0)):
+            if hit:
+                out.append(("buy", f"{tag} {hit['note']}", f"買點 {hit['buy']} ｜ 停利 {hit['sell']} ｜ 防守 {hit['stop']}"))
+
     return out
 
 def price_targets(df):
