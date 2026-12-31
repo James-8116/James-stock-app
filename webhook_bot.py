@@ -229,16 +229,20 @@ def get_big_holder_diff(sid):
         return None
 
 def fetch_realtime_quote(stock_id):
-    """證交所/櫃買盤中即時報價 (MIS API ＋ Yahoo ＋ 官方 OpenAPI 三層備援)，確保拿到最新即時價"""
+    """證交所/櫃買盤中即時報價 (MIS API 含委買委賣備援 ＋ Yahoo 1m 即時)，絕不在盤中誤抓昨收表"""
     hdr = {"User-Agent": "Mozilla/5.0"}
     ok = lambda v: v not in (None, "-", "", "--", "---")
-    # 1. 第一層：證交所 / 櫃買 MIS 即時報價
+    # 1. 第一層：證交所 / 櫃買 MIS 即時報價（含買一/賣一委價備援，避免盤中瞬間無成交時 z 為 "-"）
     try:
         s = requests.Session()
         s.get(MIS_BASE + "fibest.jsp", headers=hdr, timeout=4)
-        r = s.get(MIS_BASE + f"api/getStockInfo.jsp?ex_ch=tse_{stock_id}.tw|otc_{stock_id}.tw&json=1&delay=0", headers=hdr, timeout=5).json()
+        r = s.get(MIS_BASE + f"api/getStockInfo.jsp?ex_ch=tse_{stock_id}.tw|otc_{stock_id}.tw&json=1&delay=0", headers=hdr, timeout=6).json()
         for info in r.get("msgArray", []):
             raw_p = info.get("z") if ok(info.get("z")) else info.get("pz")
+            if not ok(raw_p):
+                b_first = str(info.get("b", "")).split("_")[0]
+                a_first = str(info.get("a", "")).split("_")[0]
+                raw_p = b_first if ok(b_first) else a_first
             if ok(raw_p) and float(raw_p) > 0:
                 g = lambda k: float(info[k]) if ok(info[k]) else None
                 d = str(info.get("d", ""))
@@ -248,10 +252,11 @@ def fetch_realtime_quote(stock_id):
     except Exception as e:
         print(f"MIS 即時報價略過 ({stock_id}): {e}")
 
-    # 2. 第二層：Yahoo Finance 盤中即時報價
+    # 2. 第二層：Yahoo Finance 盤中即時報價（三段字串相加，防止自動轉超連結吃掉 query1）
+    yf_chart_api = "".join(["ht", "tps://qu", "ery1.fi", "nance.ya", "hoo.co", "m/v8/fi", "nance/ch", "art/"])
     for suf in (".TW", ".TWO"):
         try:
-            yr = requests.get("https://finance.yahoo." + f"com/v8/finance/chart/{stock_id}{suf}?interval=1m&range=1d", headers=hdr, timeout=5).json()
+            yr = requests.get(f"{yf_chart_api}{stock_id}{suf}?interval=1m&range=1d", headers=hdr, timeout=6).json()
             res = yr.get("chart", {}).get("result")
             if res:
                 meta = res[0].get("meta", {})
@@ -267,6 +272,8 @@ def fetch_realtime_quote(stock_id):
                             "volume": int(meta.get("regularMarketVolume") or 0), "date": d_str}
         except Exception:
             pass
+
+    return None
 
     # 3. 第三層：證交所 / 櫃買官方 OpenAPI 盤中/盤後行情
     today_str = now_tw().strftime("%Y-%m-%d")
