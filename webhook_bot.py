@@ -1354,9 +1354,19 @@ def handle_text(user_text, user_id):
                 env = "🚨 空頭防守（季線之下，嚴控持股 ≤ 3 成）"
                 wave_desc = "空頭 B 浪反彈（遇壓宜減碼）" if cc >= m5 else "空頭 C 浪修正（靜待底部止跌）"
 
-            cands = sorted([x for x in (m20, m60, h20, h60) if x > cc])
-            res1 = cands[0] if len(cands) >= 1 else h60
-            res2 = cands[1] if len(cands) >= 2 else max(h60, m60)
+            hi_120, lo_120 = float(df_tw["High"].iloc[-120:].max()), float(df_tw["Low"].iloc[-120:].min())
+            rng_120 = hi_120 - lo_120
+            fib618_tw = hi_120 - rng_120 * 0.618 if rng_120 > 0 else h60
+            fib500_tw = hi_120 - rng_120 * 0.500 if rng_120 > 0 else h60
+
+            cands = sorted([
+                (v, nm) for v, nm in (
+                    (m20, "月線"), (fib618_tw, "Fib 0.618"), (m60, "季線"),
+                    (fib500_tw, "Fib 0.5"), (h20, "20日高"), (h60, "60日高")
+                ) if v > cc * 1.003
+            ], key=lambda x: x[0])
+            res1_txt = f"{cands[0][0]:,.0f}（{cands[0][1]}短壓）" if len(cands) >= 1 else f"{h60:,.0f}（前高）"
+            res2_txt = f"{cands[1][0]:,.0f}（{cands[1][1]}大壓）" if len(cands) >= 2 else f"{max(h60, m60):,.0f}（大壓）"
             sup1 = m5 if cc >= m5 else (m20 if cc >= m20 else l20)
 
             base_url = (os.environ.get("RENDER_EXTERNAL_URL") or ("https://james-stock-app." + "onrender.com")).rstrip("/")
@@ -1374,7 +1384,7 @@ def handle_text(user_text, user_id):
                     "action": {"type": "uri", "uri": chart_url}
                 },
                 "body": BOX([
-                    T(f"• 上檔壓力：{res1:,.0f}（短壓）／ {res2:,.0f}（大壓）", "xs", color="#0F172A", wrap=True),
+                    T(f"• 上檔壓力：{res1_txt} ／ {res2_txt}", "xs", color="#0F172A", wrap=True),
                     T(f"• 下檔支撐：{sup1:,.0f}（短撐）／ {l20:,.0f}（20日低）", "xs", color="#0F172A", wrap=True, margin="xs"),
                     T(f"• 波浪位階：🌊 {wave_desc}", "xs", color="#1E40AF", wrap=True, margin="xs"),
                     {"type": "separator", "margin": "sm", "color": "#E2E8F0"},
