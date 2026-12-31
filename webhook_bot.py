@@ -1361,7 +1361,6 @@ def handle_text(user_text, user_id):
             return _say("\n".join(msg_lines))
         except Exception as e:
             return _say(f"⚠️ 今日精選同步失敗：{e}")
-
     
     if full(r"(建立選單|設定選單|richmenu)"):
         return say(setup_rich_menu())
