@@ -966,7 +966,9 @@ def build_stock_reply_card(s, in_watchlist=False):
         ], paddingAll="16px"),
         "footer": BOX([
             wl_btn,
-            msg_btn("📋 掃描自選股", "掃描", style="primary", color="#2563EB")
+            msg_btn("🔍 掃描自選股", "掃描", style="primary", color="#2563EB"),
+            {"type": "button", "style": "primary", "color": "#00897B", "height": "sm",
+             "action": {"type": "uri", "label": f"⚡ 富邦下單 {sid}", "uri": "https://fbs.com.tw"}}
         ], "horizontal", spacing="sm", paddingAll="12px"),
     }
     return {"type": "flex", "altText": f"{sid} {s['name']} 三引擎診斷報告", "contents": bubble}
@@ -1518,6 +1520,35 @@ def handle_text(user_text, user_id):
         return say(get_line_quota())
     if full(r"(清單|列表|自選清單|我的自選|list|help|\?|？|說明|指令)"):
         return say(format_watchlist_summary(wl))
+    if full(r"(加入今日精選|今日精選加自選|一鍵加自選|全部加入自選)"):
+        picks_data = _gh_get("daily_picks.json")[0] or {}
+        all_p = (picks_data.get("engine_a") or []) + (picks_data.get("engine_b") or []) + (picks_data.get("engine_c") or [])
+        new_codes = []
+        for it in all_p:
+            c = str(it.get("code", "")).strip()
+            if c.isdigit() and len(c) == 4 and c not in new_codes:
+                new_codes.append(c)
+        if not new_codes:
+            return say("⚠️ 目前雲端尚無今日精選名單，請先輸入「選股」掃描後再執行一鍵加入！")
+        max_wl = max(int(R.get("max_watchlist", 20)), 30)
+        added, skipped = [], []
+        with _WL_LOCK:
+            for c in new_codes:
+                if c in wl:
+                    skipped.append(c)
+                elif len(wl) < max_wl:
+                    wl.append(c)
+                    added.append(c)
+            if added:
+                save_watchlists()
+        msg_lines = [f"✅ 今日精選一鍵同步完成（目前自選共 {len(wl)}/{max_wl} 檔）"]
+        if added:
+            msg_lines.append(f"➕ 新加入：{', '.join(added)}")
+        if skipped:
+            msg_lines.append(f"• 已在清單中：{', '.join(skipped)}")
+        msg_lines.append("🔔 盤中警報與 Streamlit 看板已同步開始監控！")
+        return say("\n".join(msg_lines))
+     
     if full(r"(重設自選|重置自選|恢復預設|reset)"):
         with _WL_LOCK:
             wl[:] = list(BASE_WATCHLIST)
