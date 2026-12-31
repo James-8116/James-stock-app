@@ -1534,26 +1534,44 @@ def serve_stock_chart(sid):
             return send_file(cache_path, mimetype="image/png")
     except Exception:
         pass
-    
+
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     from matplotlib import font_manager
 
+    # 1. 中文字型偵測與雲端自動下載備援（確保股名與型態標籤不變方框）
     has_zh = False
+    zh_font = None
     for fpath in font_manager.findSystemFonts():
         if any(k in fpath.lower() for k in ("noto", "wqy", "ming", "hei", "kai", "msjh")):
-            font_manager.fontManager.addfont(fpath)
-            plt.rcParams["font.sans-serif"] = [font_manager.FontProperties(fname=fpath).get_name()]
-            has_zh = True
+            zh_font = fpath
             break
+    if not zh_font:
+        tmp_font = "/tmp/NotoSansTC-Bold.otf"
+        if not os.path.exists(tmp_font):
+            try:
+                f_url = "https://raw.githubusercontent." + "com/googlefonts/noto-cjk/main/Sans/OTF/TraditionalChinese/NotoSansCJKtc-Bold.otf"
+                r_f = requests.get(f_url, timeout=10)
+                if r_f.status_code == 200 and len(r_f.content) > 100000:
+                    with open(tmp_font, "wb") as f:
+                        f.write(r_f.content)
+            except Exception:
+                pass
+        if os.path.exists(tmp_font):
+            zh_font = tmp_font
+    if zh_font:
+        font_manager.fontManager.addfont(zh_font)
+        plt.rcParams["font.sans-serif"] = [font_manager.FontProperties(fname=zh_font).get_name()]
+        has_zh = True
     plt.rcParams["axes.unicode_minus"] = False
 
-    sid = re.sub(r"[^0-9A-Za-z]", "", sid)
+    # 2. 取得中文股名與歷史日K
+    sname = "加權指數" if sid == "TWII" else get_stock_name(sid)
+    display_title = f"{sid} {sname}" if (has_zh and sname and sname != sid) else sid
+
     df = None
-    sid = re.sub(r"[^0-9A-Za-z]", "", sid)
-    df = None
-    if sid.upper() == "TWII":
+    if sid == "TWII":
         try:
             tmp = yf.download("^TWII", period="1y", progress=False)
             if not tmp.empty:
@@ -1579,20 +1597,20 @@ def serve_stock_chart(sid):
         if rt and rt.get("price"):
             df = _merge_live(df, rt)
 
-
-    # 專為手機直向螢幕設定 4:3 比例與大字體
+    # 3. 繪製手機 4:3 高對比策略 K 線圖
     fig, ax = plt.subplots(figsize=(7.2, 5.4), dpi=140)
     fig.patch.set_facecolor("#0F172A")
     ax.set_facecolor("#0F172A")
 
     if df is None or len(df) < 30:
-        ax.text(0.5, 0.5, f"{sid} No Data", color="white", ha="center", va="center", fontsize=16)
+        ax.text(0.5, 0.5, f"{display_title} 無足夠資料", color="white", ha="center", va="center", fontsize=16)
         ax.axis("off")
     else:
-        # 手機版聚焦近 45 個交易日，K 棒實體放大 1.7 倍更清晰
         sub = df.iloc[-45:].copy().reset_index(drop=True)
         x = np.arange(len(sub))
         o, h, l, c = sub["Open"].values, sub["High"].values, sub["Low"].values, sub["Close"].values
+        is_etf = sid.startswith("00")
+        ft = lambda v: fmt_tick(v, is_etf)
 
         for i in range(len(sub)):
             col = "#EF4444" if c[i] >= o[i] else "#10B981"
@@ -1600,13 +1618,13 @@ def serve_stock_chart(sid):
             bot, height = min(o[i], c[i]), max(abs(c[i] - o[i]), (h.max() - l.min()) * 0.005)
             ax.add_patch(plt.Rectangle((x[i] - 0.35, bot), 0.70, height, color=col, zorder=3))
 
-        # 月線 (20MA) & 季線 (60MA) 加粗
+        # 月線 (20MA) & 季線 (60MA)
         ma20 = df["Close"].rolling(20).mean().iloc[-len(sub):].values
         ma60 = df["Close"].rolling(60).mean().iloc[-len(sub):].values
         ax.plot(x, ma20, color="#F59E0B", linewidth=1.8, alpha=0.9, label="20MA")
         ax.plot(x, ma60, color="#38BDF8", linewidth=2.0, alpha=0.95, label="60MA")
 
-        # 黃金分割（僅顯示落在畫面價格範圍內的關卡，字體放大至 9pt）
+        # 黃金分割關卡（依台股升降單位對齊顯示）
         hi_w, lo_w = float(df["High"].iloc[-120:].max()), float(df["Low"].iloc[-120:].min())
         rng = hi_w - lo_w
         y_min_v, y_max_v = float(l.min()), float(h.max())
@@ -1615,17 +1633,9 @@ def serve_stock_chart(sid):
                 lvl = hi_w - rng * ratio
                 if y_min_v * 0.96 <= lvl <= y_max_v * 1.04:
                     ax.axhline(lvl, color=col, linestyle="--", linewidth=1.1, alpha=0.7)
-                    ax.text(len(sub) - 0.3, lvl, f" {lbl}: {lvl:.1f}", color=col, fontsize=8.8, fontweight="bold", va="center")
+                    ax.text(len(sub) - 0.3, lvl, f" {lbl}: {ft(lvl)}", color=col, fontsize=8.8, fontweight="bold", va="center")
 
-        # SuperTrend 階梯支撐壓力加粗
-        if "calc_supertrend" in globals():
-            st_line, st_dir = calc_supertrend(df)
-            st_v = st_line.iloc[-len(sub):].values
-            st_d = st_dir.iloc[-len(sub):].values
-            ax.plot(x, np.where(st_d == 1, st_v, np.nan), color="#22C55E", linewidth=2.2, label="ST Support")
-            ax.plot(x, np.where(st_d == -1, st_v, np.nan), color="#F43F5E", linestyle="--", linewidth=2.0, label="ST Resist")
-
-        # 大浪波浪折線
+        # 波浪折線
         if "_zigzag" in globals():
             pivots, _, _, _ = _zigzag(df.iloc[-140:], 0.08)
             offset = len(df) - len(sub)
@@ -1634,7 +1644,7 @@ def serve_stock_chart(sid):
             if len(px) >= 2:
                 ax.plot(px, py, color="#FBBF24", linestyle=":", linewidth=2.0, alpha=0.95)
 
-        # 手機極簡清晰標註：畫出所有三角箭頭，但僅標註「最新買點」與「最新賣點」大字價位
+        # 買賣訊號箭頭與最新標籤（具備防重疊偏移）
         if "detect_chart_patterns" in globals():
             buy_pts, sell_pts = [], []
             for i in range(max(20, len(df) - len(sub)), len(df)):
@@ -1649,29 +1659,28 @@ def serve_stock_chart(sid):
 
             if buy_pts:
                 bi, bl, btag = buy_pts[-1]
-                lbl_b = f"▲ {btag if has_zh else 'BUY'} {bl:.1f}"
-                ax.text(bi, bl * 0.972, lbl_b, color="#FCA5A5", fontsize=9.5, ha="center", va="top", fontweight="bold",
-                        bbox=dict(boxstyle="round,pad=0.2", facecolor="#450A0A", edgecolor="#EF4444", alpha=0.85))
+                lbl_b = f"▲ {btag if has_zh else 'BUY'} {ft(bl)}"
+                ax.text(bi, bl * 0.970, lbl_b, color="#FCA5A5", fontsize=9.5, ha="center", va="top", fontweight="bold",
+                        bbox=dict(boxstyle="round,pad=0.22", facecolor="#450A0A", edgecolor="#EF4444", alpha=0.90), zorder=6)
             if sell_pts:
                 si, sh, stag = sell_pts[-1]
-                lbl_s = f"▼ {stag if has_zh else 'SELL'} {sh:.1f}"
-                ax.text(si, sh * 1.028, lbl_s, color="#6EE7B7", fontsize=9.5, ha="center", va="bottom", fontweight="bold",
-                        bbox=dict(boxstyle="round,pad=0.2", facecolor="#064E3B", edgecolor="#10B981", alpha=0.85))
+                lbl_s = f"▼ {stag if has_zh else 'SELL'} {ft(sh)}"
+                ax.text(si, sh * 1.030, lbl_s, color="#6EE7B7", fontsize=9.5, ha="center", va="bottom", fontweight="bold",
+                        bbox=dict(boxstyle="round,pad=0.22", facecolor="#064E3B", edgecolor="#10B981", alpha=0.90), zorder=6)
 
-        # X 軸 5 個清晰日期刻度
         raw_dates = df.index[-len(sub):]
         tick_pos = np.linspace(0, len(sub) - 1, 5, dtype=int)
         tick_lbls = [d.strftime("%m/%d") if hasattr(d, "strftime") else str(d)[5:10] for d in raw_dates[tick_pos]]
         ax.set_xticks(tick_pos)
         ax.set_xticklabels(tick_lbls)
 
-        # 上下留出 14% 空間，確保大字標籤框不被邊框切到
-        pad_y = (y_max_v - y_min_v) * 0.14
+        pad_y = (y_max_v - y_min_v) * 0.16
         ax.set_ylim(y_min_v - pad_y, y_max_v + pad_y)
-        ax.set_xlim(-1.5, len(sub) + 7.5)
+        ax.set_xlim(-1.5, len(sub) + 8.0)
 
-        ax.set_title(f"{sid} Strategy (45D)", color="#F8FAFC", fontsize=12, fontweight="bold", loc="left", pad=8)
-        ax.legend(loc="upper left", frameon=False, labelcolor="#CBD5E1", fontsize=8.5, ncol=4)
+        title_suffix = " (近45日)" if has_zh else " (45D)"
+        ax.set_title(f"{display_title}{title_suffix}", color="#F8FAFC", fontsize=12.5, fontweight="bold", loc="left", pad=8)
+        ax.legend(loc="upper left", frameon=False, labelcolor="#CBD5E1", fontsize=8.8, ncol=4)
         ax.tick_params(colors="#CBD5E1", labelsize=9.5)
         ax.grid(True, color="#1E293B", linestyle="-", linewidth=0.7)
         for sp in ("top", "right"):
@@ -1690,6 +1699,7 @@ def serve_stock_chart(sid):
     except Exception:
         pass
     return send_file(io.BytesIO(img_bytes), mimetype="image/png")
+
 
 _SEEN_EVENTS = {}  # webhookEventId -> 時間；LINE 失敗重送（redelivery）時避免同一則訊息處理兩次
 
