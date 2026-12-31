@@ -1048,7 +1048,6 @@ def touch_alerts(df_done, q, is_etf=False):
         out.append(("sell", f"🎯到價：高出目標 {ft(high_t[0])}（{high_t[1]}）", f"現價 {ft(p)}｜盤中高 {ft(hi_d)}｜若持有可分批落袋"))
     return out
 
-
 _ALERT_SHA = None
 
 
