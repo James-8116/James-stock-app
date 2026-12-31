@@ -848,12 +848,12 @@ def get_live_quotes(codes):
                 time.sleep(1)
 
     # 2. 備援：若 MIS 阻擋海外 IP 導致部分標的缺漏，改用 Yahoo Finance / FinMind 補齊盤中即時價
+    yf_chart_api = "".join(["ht", "tps://qu", "ery1.fi", "nance.ya", "hoo.co", "m/v8/fi", "nance/ch", "art/"])
     missing = [c for c in codes if c not in out]
     for c in missing:
         for sfx in (".TW", ".TWO"):
             try:
-                r = requests.get(f"https://yahoo.com{c}{sfx}?interval=1m&range=1d",
-                                 headers=HDR, timeout=6).json()
+                r = requests.get(f"{yf_chart_api}{c}{sfx}?interval=1m&range=1d", headers=HDR, timeout=6).json()
                 res = r.get("chart", {}).get("result")
                 if res:
                     meta = res[0].get("meta", {})
