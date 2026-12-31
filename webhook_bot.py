@@ -1309,59 +1309,7 @@ def handle_text(user_text, user_id):
     """回傳要送出的 LINE 訊息（單一訊息 dict），無需回覆則回傳 None"""
     wl = get_user_watchlist(user_id)
     full = lambda pat: re.fullmatch(pat, user_text, re.IGNORECASE)
-    if any(k in str(user_text) for k in ("今日精選", "一鍵加自選", "全部加入自選")):
-        _say = lambda m: {"type": "text", "text": str(m)}
-        try:
-            import base64
-            picks_data = {}
-            gh_tk = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN", "")
-            gh_rp = os.environ.get("GITHUB_REPO") or os.environ.get("GH_REPO", "James-8116/James-stock-app")
-            if gh_tk:
-                gr = requests.get(
-                    f"{''.join(['ht','tps://a','pi.git','hub.co','m/rep','os/'])}{gh_rp}/contents/daily_picks.json",
-                    headers={"Authorization": f"token {gh_tk}", "Accept": "application/vnd.github.v3+json"},
-                    timeout=6
-                )
-                if gr.status_code == 200:
-                    picks_data = json.loads(base64.b64decode(gr.json()["content"]).decode("utf-8"))
-            if not picks_data and os.path.exists("daily_picks.json"):
-                with open("daily_picks.json", "r", encoding="utf-8") as f:
-                    picks_data = json.load(f)
-
-            all_p = (picks_data.get("engine_a") or []) + (picks_data.get("engine_b") or []) + (picks_data.get("engine_c") or [])
-            new_codes = []
-            for it in all_p:
-                c = str(it.get("code", "")).strip()
-                if c.isdigit() and len(c) == 4 and c not in new_codes:
-                    new_codes.append(c)
-            if not new_codes:
-                for c in (picks_data.get("all_ids") or []):
-                    cs = str(c).strip()
-                    if cs.isdigit() and len(cs) == 4 and cs not in new_codes:
-                        new_codes.append(cs)
-            if not new_codes:
-                return _say("⚠️ 目前雲端尚無今日精選名單，請先輸入「選股」掃描後再執行一鍵加入！")
-
-            max_wl = 30
-            added, skipped = [], []
-            for c in new_codes:
-                if c in wl:
-                    skipped.append(c)
-                elif len(wl) < max_wl:
-                    wl.append(c)
-                    added.append(c)
-            if added:
-                save_watchlists()
-            msg_lines = [f"✅ 今日精選一鍵同步完成（目前自選共 {len(wl)}/{max_wl} 檔）"]
-            if added:
-                msg_lines.append(f"➕ 新加入：{', '.join(added)}")
-            if skipped:
-                msg_lines.append(f"• 已在清單中：{', '.join(skipped)}")
-            msg_lines.append("🔔 盤中警報與 Streamlit 看板已同步開始監控！")
-            return _say("\n".join(msg_lines))
-        except Exception as e:
-            return _say(f"⚠️ 今日精選同步失敗：{e}")
-    
+   
     if full(r"(建立選單|設定選單|richmenu)"):
         return say(setup_rich_menu())
     if full(r"(大盤|大盤分析|加權|指數|twii)"):
