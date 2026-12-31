@@ -491,13 +491,20 @@ def render_chart(df, title):
     # 買賣訊號標記（精簡字體與偏移，避免互相遮擋）
     bx, by, bt, sx, sy, stxt = [], [], [], [], [], []
     off, gap_min = len(df) - lb, max(3, lb // 12)
-    holding, entry_p, entry_idx, peak_p = False, 0.0, 0, 0.0
+    holding, half_sold = False, False
+    entry_p, entry_idx, peak_p, dyn_tp = 0.0, 0, 0.0, R["take_profit"]
     rsi_all = calc_rsi(df["Close"], 14)
+    ma5_all = df["Close"].rolling(5).mean()
+    ma60_all = df["Close"].rolling(60).mean()
+    atr_all = calc_atr(df, 14)
+
     for idx in range(lb):
         if off + idx < 60:
             continue
         sl = df.iloc[:off + idx + 1]
         cur_c, cur_h, cur_l = float(sub["Close"].iloc[idx]), float(sub["High"].iloc[idx]), float(sub["Low"].iloc[idx])
+        cur_ma5 = float(ma5_all.iloc[off + idx])
+        cur_ma60 = float(ma60_all.iloc[off + idx])
         b, _ = detect_patterns(sl, True, rsi_all.iloc[off + idx])
         if int(st_dir_full.iloc[off + idx]) == 1 and int(st_dir_full.iloc[off + idx - 1]) == -1:
             b = ["ST翻綠"] + b
@@ -505,22 +512,36 @@ def render_chart(df, title):
 
         if not holding and b and (not bx or idx - ds.index(bx[-1]) >= gap_min):
             bx.append(ds[idx]); by.append(cur_l * 0.982); bt.append(f"{' '.join(b)} {cur_c:.1f}")
-            holding, entry_p, entry_idx, peak_p = True, cur_c, idx, cur_c
+            holding, half_sold = True, False
+            entry_p, entry_idx, peak_p = cur_c, idx, cur_c
+            atr_v = float(atr_all.iloc[off + idx])
+            atr_pct = (atr_v / max(cur_c, 1e-6)) if not pd.isna(atr_v) else 0.025
+            raw_tp = min(max(atr_pct * 4.2, 0.08), 0.22)
+            dyn_tp = round(raw_tp * (0.85 if cur_c < cur_ma60 else 1.0), 3)
         elif holding:
             peak_p = max(peak_p, cur_h)
             sell_reasons = list(s)
+            full_exit = False
+
             if cur_c <= entry_p * (1 - R["close_stop"]):
                 sell_reasons.append(f"停損(-{R['close_stop']*100:.1f}%)")
-            elif peak_p >= entry_p * (1 + R["be_trigger"]) and cur_c <= entry_p * (1 + R["be_lock"]):
+                full_exit = True
+            elif not half_sold and peak_p >= entry_p * (1 + R["be_trigger"]) and cur_c <= entry_p * (1 + R["be_lock"]):
                 sell_reasons.append("保本出")
-            elif cur_c >= entry_p * (1 + R["take_profit"]):
-                sell_reasons.append(f"停利(+{R['take_profit']*100:.0f}%)")
+                full_exit = True
+            elif not half_sold and cur_c >= entry_p * (1 + dyn_tp):
+                half_sold = True
+                sx.append(ds[idx]); sy.append(cur_h * 1.018); stxt.append(f"動態賣一半(+{dyn_tp*100:.1f}%) {cur_h:.1f}")
+            elif half_sold and (cur_c < cur_ma5 or cur_c <= peak_p * 0.955):
+                sell_reasons.append("餘倉移動停利")
+                full_exit = True
             elif idx - entry_idx >= R["max_hold"]:
                 sell_reasons.append(f"到期({R['max_hold']}日)")
+                full_exit = True
 
-            if sell_reasons and (not sx or idx - ds.index(sx[-1]) >= gap_min):
+            if sell_reasons and (full_exit or not sx or idx - ds.index(sx[-1]) >= gap_min):
                 sx.append(ds[idx]); sy.append(cur_h * 1.018); stxt.append(f"{' '.join(sell_reasons)} {cur_h:.1f}")
-                holding = False
+                holding, half_sold = False, False
 
     if bx:
         fig.add_trace(go.Scatter(x=bx, y=by, mode="markers" if compact else "markers+text", name="買點", **({"hovertext": bt, "hoverinfo": "text"} if compact else {"text": bt, "textposition": "bottom center", "textfont": dict(color="#DC2626", size=10)}), marker=dict(symbol="triangle-up", size=10, color="#EF4444")))
