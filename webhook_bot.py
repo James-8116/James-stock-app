@@ -728,7 +728,7 @@ def analyze_single_stock_v6(stock_id, include_backtest=True, include_inst=True, 
     inst_ok = (inst_5d > 0) if (inst_5d is not None) else True
     _tr = pd.concat([df["High"] - df["Low"], (df["High"] - df["Close"].shift()).abs(), (df["Low"] - df["Close"].shift()).abs()], axis=1).max(axis=1)
     _atr_pct = float(_tr.rolling(14).mean().iloc[-1]) / max(curr_c, 1e-6) if len(df) >= 15 else 0.025
-    _dyn_rsi_cap = min(max(45.0 + _atr_pct * 450.0, 48.0), 65.0) - (4.0 if curr_c < ma60 else 0.0)
+    _dyn_rsi_cap = min(max(45.0 + _atr_pct * 450.0, 48.0), 72.0) - (4.0 if curr_c < ma60 else 0.0)
     cond_c_wave = has_wave_or_gap and (curr_c >= ma5 * 0.995 or "底部止跌" in buy_tags) and curr_c > curr_o and rsi <= _dyn_rsi_cap and (vol_ratio >= 1.20 or inst_ok or "底部止跌" in buy_tags)
     is_left_buy_ready = (((near_ma120 or near_ma240 or near_fib786) and (rsi <= R["c_rsi"] + 5 or ma20_bias <= -(R["c_bias"] * 85))
                          and is_right_turn) or cond_c_wave) and not sell_tags
