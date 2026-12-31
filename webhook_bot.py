@@ -910,7 +910,10 @@ def build_stock_reply_card(s, in_watchlist=False):
 
     render_url = os.environ.get("RENDER_EXTERNAL_URL", "https://" + "james-stock-app" + ".onrender.com").rstrip("/")
     chart_img_url = f"{render_url}/chart/{sid}.png?t={int(time.time() // 60)}"
-    threading.Thread(target=lambda u=chart_img_url: requests.get(u, timeout=12), daemon=True).start()
+    try:
+        serve_stock_chart(sid)
+    except Exception:
+        pass
 
     bubble = {
         "type": "bubble", "size": "giga",
