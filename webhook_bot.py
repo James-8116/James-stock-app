@@ -1811,12 +1811,14 @@ def serve_stock_chart(sid):
                     atr_v = float(df["High"].iloc[max(0, i - 13):i + 1].sub(df["Low"].iloc[max(0, i - 13):i + 1]).mean())
                     atr_pct = atr_v / max(entry_p, 1e-6)
                     trend_mult = 0.80 if entry_p < m60 else 1.0
-                    dyn_trig = atr_pct * 1.6 * trend_mult
-                    high_trig = atr_pct * 2.1 * trend_mult
+                    vol_regime = (h60 - l60) / max(l60, 1e-6)
+                    base_mult = min(max(2.6 - vol_regime * 2.5, 1.85), 2.6)
+                    dyn_trig = atr_pct * base_mult * trend_mult
+                    high_trig = atr_pct * (base_mult * 1.65)
                     armed = peak_p >= entry_p * (1 + dyn_trig)
                     high_profit = peak_p >= entry_p * (1 + high_trig)
-                    hit_lock_high = high_profit and (ci < m5 or ci <= peak_p - atr_v * 1.1) and ci < cp
-                    hit_trail = armed and (ci < m20 * 0.995 or ci <= peak_p - atr_v * 1.8) and ci < cp
+                    hit_lock_high = high_profit and (ci < m5 or ci <= peak_p - atr_v * (base_mult * 0.65)) and ci < cp
+                    hit_trail = armed and (ci < m20 * 0.995 or ci <= peak_p - atr_v * base_mult) and ci < cp
                     hit_top = armed and any(k in t for t in s_tags for k in ("夜星", "吞噬", "避雷針", "M頭", "破月線", "爆量長黑")) and ci < oi
                     hit_stop = ci <= entry_p * 0.935 or li <= entry_p * 0.895
                     if hit_lock_high or hit_trail or hit_top or hit_stop:
