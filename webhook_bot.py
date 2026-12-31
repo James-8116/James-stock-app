@@ -1890,7 +1890,7 @@ def serve_stock_chart(sid):
                     ax.scatter(idx, h[idx] * 1.015, marker="v", color="#10B981", s=75, zorder=5)
                     sell_pts.append((idx, h[idx], s_tags[0]))
 
-                        def _place_smart_label(target_x, target_y, text, is_buy, used_boxes):
+        def _place_smart_label(target_x, target_y, text, is_buy, used_boxes):
                 y_span = max(y_max_v - y_min_v, 1e-6)
                 x_cands = [target_x - 7, target_x - 4, target_x - 10, target_x + 2, target_x - 13]
                 y_offsets = [-0.22, -0.30, 0.25, 0.34, -0.15, 0.18] if is_buy else [0.24, 0.33, -0.22, -0.30, 0.16, -0.16]
