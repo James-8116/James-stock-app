@@ -538,19 +538,19 @@ def render_chart(df, title):
                 entry_p, entry_idx, peak_p = cur_c, idx, cur_c
                 atr_v = float(atr_all.iloc[i])
                 atr_pct = (atr_v / max(cur_c, 1e-6)) if not pd.isna(atr_v) else 0.025
-                dyn_tp = min(max(atr_pct * 2.5, 0.055), 0.12)
+                dyn_tp = min(max(atr_pct * 2.8, 0.065), 0.14)
         else:
             peak_p = max(peak_p, cur_h)
             atr_v = float(atr_all.iloc[i]) if not pd.isna(atr_all.iloc[i]) else entry_p * 0.025
             armed = peak_p >= entry_p * (1 + dyn_tp)
-            trail_stop = max(entry_p * 1.015, cur_ma5 * 0.992, peak_p - atr_v * 2.2)
-            hit_trail = armed and cur_c < cur_ma5 and cur_c <= trail_stop
-            hit_top = armed and s and cur_c < cur_o
+            hit_trail = armed and (cur_c < cur_ma20 * 0.995 or cur_c <= peak_p - atr_v * 3.2) and cur_c < prev_c
+            hit_top = armed and any(k in t for t in s for k in ("夜星", "吞噬", "避雷針", "M頭", "破月線")) and cur_c < cur_o
             hit_stop = cur_c <= entry_p * 0.935 or cur_l <= entry_p * 0.895
 
             if hit_trail or hit_top or hit_stop:
                 sx.append(ds[idx]); sy.append(cur_h * 1.018); stxt.append(f"賣出 {cur_h:.1f}")
                 holding, half_sold = False, False
+
 
     if bx:
         fig.add_trace(go.Scatter(x=bx, y=by, mode="markers" if compact else "markers+text", name="買點", **({"hovertext": bt, "hoverinfo": "text"} if compact else {"text": bt, "textposition": "bottom center", "textfont": dict(color="#DC2626", size=10)}), marker=dict(symbol="triangle-up", size=10, color="#EF4444")))
