@@ -542,15 +542,20 @@ def render_chart(df, title):
         else:
             peak_p = max(peak_p, cur_h)
             atr_v = float(atr_all.iloc[i]) if not pd.isna(atr_all.iloc[i]) else entry_p * 0.025
-            armed = peak_p >= entry_p * (1 + dyn_tp)
-            hit_trail = armed and (cur_c < cur_ma20 * 0.995 or cur_c <= peak_p - atr_v * 3.2) and cur_c < prev_c
-            hit_top = armed and any(k in t for t in s for k in ("夜星", "吞噬", "避雷針", "M頭", "破月線")) and cur_c < cur_o
-            hit_stop = cur_c <= entry_p * 0.935 or cur_l <= entry_p * 0.895
+            atr_pct = atr_v / max(entry_p, 1e-6)
+            trend_mult = 0.80 if entry_p < cur_ma60 else 1.0
+            dyn_trig = atr_pct * 2.2 * trend_mult
+            high_trig = atr_pct * 3.3 * trend_mult
+            armed = peak_p >= entry_p * (1 + dyn_trig)
+            high_profit = peak_p >= entry_p * (1 + high_trig)
+            hit_lock_high = high_profit and (cur_c < cur_ma5 or cur_c <= peak_p - atr_v * 1.4) and cur_c < prev_c
+            hit_trail = armed and (cur_c < cur_ma20 * 0.995 or cur_c <= peak_p - atr_v * 2.6) and cur_c < prev_c
+            hit_top = armed and any(k in t for t in s for k in ("夜星", "吞噬", "避雷針", "M頭", "破月線", "爆量長黑")) and cur_c < cur_o
+            hit_stop = cur_c <= entry_p - atr_v * 2.2 or cur_l <= entry_p - atr_v * 3.2
 
-            if hit_trail or hit_top or hit_stop:
+            if hit_lock_high or hit_trail or hit_top or hit_stop:
                 sx.append(ds[idx]); sy.append(cur_h * 1.018); stxt.append(f"賣出 {cur_h:.1f}")
                 holding, half_sold = False, False
-
 
     if bx:
         fig.add_trace(go.Scatter(x=bx, y=by, mode="markers" if compact else "markers+text", name="買點", **({"hovertext": bt, "hoverinfo": "text"} if compact else {"text": bt, "textposition": "bottom center", "textfont": dict(color="#DC2626", size=10)}), marker=dict(symbol="triangle-up", size=10, color="#EF4444")))
