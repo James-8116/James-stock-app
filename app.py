@@ -262,7 +262,8 @@ def detect_patterns(df, strict=False, rsi=None):
 
     ma240 = float(cs.rolling(240).mean().iloc[-1]) if len(df) >= 240 else None
     has_240 = ma240 is not None and not pd.isna(ma240)
-    below_240 = has_240 and l < ma240 * 0.985 and c > o and l >= lp * 0.995
+    strong_pull = (c > cp) or (c > o and (c - o) / max(o, 1e-6) >= 0.012 and c >= h - (h - l) * 0.25)
+    below_240 = has_240 and l < ma240 * 0.985 and c > o and strong_pull and l >= lp * 0.995
     reclaim_240 = has_240 and float(df["Low"].iloc[-3:].min()) < ma240 and c > ma240 * 1.005 and c > o
 
     base_bo, deep_bot = False, below_240
@@ -271,7 +272,7 @@ def detect_patterns(df, strict=False, rsi=None):
         rsi = float(calc_rsi(cs, 14).iloc[-1]) if rsi is None else rsi  # K線圖迴圈可預先傳入（RSI 只依賴過去資料，值相同）
         b20, b60 = (c - ma20) / ma20, (c - ma60) / ma60
         base_bo = float(cs.iloc[-6:-1].min()) < ma60 and c > ma20 and c > ma60 and ((c > o and pct >= 3.0) or pct >= 4.0) and rsi <= 76.0
-        if not has_240 and c < ma60 * 0.84 and (rsi <= 34.0 or b20 <= -0.09) and c > cp and l >= lp * 0.985:
+        if not has_240 and c < ma60 * 0.84 and (rsi <= 34.0 or b20 <= -0.09) and strong_pull and l >= lp * 0.985:
             deep_bot = True
         if strict:
             s60 = df.iloc[-60:]
