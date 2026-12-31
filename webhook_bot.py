@@ -1400,9 +1400,9 @@ def handle_text(user_text, user_id):
                 if tg not in merged[uid]["tags"]:
                     merged[uid]["tags"].append(tg)
 
-        # 批次抓最新即時價（補齊 MIS 未回傳者），讓總覽同時顯示「觸發價」與「最新現價」
-        top_items = list(merged.values())[:20]
-        all_sids = list(dict.fromkeys(x["code"] for x in top_items))
+        # 批次抓最新即時價（補齊 MIS 未回傳者），並依「買進一類、賣出一類」分類＋「股價由低到高」排序
+        all_items = list(merged.values())
+        all_sids = list(dict.fromkeys(x["code"] for x in all_items))
         rt_map = _batch_realtime_quotes(all_sids)
         for sid in all_sids:
             if sid not in rt_map:
@@ -1410,26 +1410,51 @@ def handle_text(user_text, user_id):
                 if q_fb:
                     rt_map[sid] = q_fb
 
-        rows = []
-        for item in top_items:
-            is_b = item["kind"] == "buy"
-            act = {"type": "message", "label": item["code"], "text": item["code"]}
-            q_now = rt_map.get(item["code"])
-            if q_now and q_now.get("price"):
-                ft_i = lambda v: fmt_tick(v, item["code"].startswith("00"))
-                cur_p = q_now["price"]
-                prev_p = q_now.get("yesterday")
-                pct_s = f" ({(cur_p - prev_p) / prev_p * 100:+.1f}%)" if prev_p else ""
-                px_line = f"{'買' if is_b else '賣'}價 {item['px']} ｜ 現價 {ft_i(cur_p)}{pct_s}"
-            else:
-                px_line = f"{'買' if is_b else '賣'}價 {item['px']}"
+        def _sort_price(x):
+            q = rt_map.get(x["code"])
+            if q and q.get("price"):
+                return float(q["price"])
+            try:
+                return float(re.sub(r"[^0-9.]", "", str(x["px"])) or 0)
+            except Exception:
+                return 0.0
 
-            rows.append(BOX([
-                T(f"{'🟢買' if is_b else '🔴賣'} {item['code']} {item['name']}", "xs", weight="bold", color="#0F172A", flex=4, adjustMode="shrink-to-fit", action=act),
-                T(px_line, "xs", weight="bold", color="#DC2626" if is_b else "#16A34A", flex=6, align="end", adjustMode="shrink-to-fit", action=act),
-            ], "horizontal", alignItems="center", paddingTop="4px"))
-            rows.append(T(" / ".join(item["tags"]), "xxs", color="#B91C1C" if is_b else "#15803D", wrap=True, action=act))
-            rows.append({"type": "separator", "margin": "xs", "color": "#F1F5F9"})
+        buy_items = sorted([x for x in all_items if x["kind"] == "buy"], key=_sort_price)[:15]
+        sell_items = sorted([x for x in all_items if x["kind"] == "sell"], key=_sort_price)[:15]
+
+        rows = []
+        sections = [
+            (f"🟢 買進訊號（共 {len(buy_items)} 檔｜股價由低→高）", "#B91C1C", buy_items),
+            (f"🔴 賣出訊號（共 {len(sell_items)} 檔｜股價由低→高）", "#15803D", sell_items),
+        ]
+        first_sec = True
+        for sec_title, sec_col, sec_list in sections:
+            if not sec_list:
+                continue
+            if not first_sec:
+                rows.append({"type": "separator", "margin": "md", "color": "#CBD5E1"})
+            first_sec = False
+            rows.append(T(sec_title, "xs", weight="bold", color=sec_col, margin="sm"))
+            for item in sec_list:
+                is_b = item["kind"] == "buy"
+                act = {"type": "message", "label": item["code"], "text": item["code"]}
+                q_now = rt_map.get(item["code"])
+                if q_now and q_now.get("price"):
+                    ft_i = lambda v: fmt_tick(v, item["code"].startswith("00"))
+                    cur_p = q_now["price"]
+                    prev_p = q_now.get("yesterday")
+                    pct_s = f" ({(cur_p - prev_p) / prev_p * 100:+.1f}%)" if prev_p else ""
+                    px_line = f"{'買' if is_b else '賣'}價 {item['px']} ｜ 現價 {ft_i(cur_p)}{pct_s}"
+                else:
+                    px_line = f"{'買' if is_b else '賣'}價 {item['px']}"
+
+                rows.append(BOX([
+                    T(f"{'🟢買' if is_b else '🔴賣'} {item['code']} {item['name']}", "xs", weight="bold", color="#0F172A", flex=4, adjustMode="shrink-to-fit", action=act),
+                    T(px_line, "xs", weight="bold", color="#DC2626" if is_b else "#16A34A", flex=6, align="end", adjustMode="shrink-to-fit", action=act),
+                ], "horizontal", alignItems="center", paddingTop="4px"))
+                rows.append(T(" / ".join(item["tags"]), "xxs", color="#B91C1C" if is_b else "#15803D", wrap=True, action=act))
+                rows.append({"type": "separator", "margin": "xs", "color": "#F1F5F9"})
+
         rows.append(T("💡 點擊任一檔股票可直接查看 K 線診斷圖", "xxs", color="#64748B", align="center", margin="sm"))
         bubble = {
             "type": "bubble", "size": "mega",
