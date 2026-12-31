@@ -226,13 +226,14 @@ def get_big_holder_diff(sid):
         return None
 
 def fetch_realtime_quote(stock_id):
-    """證交所/櫃買盤中即時報價 (MIS API ＋ Yahoo 備援)，失敗時安全回傳 None"""
+    """證交所/櫃買盤中即時報價 (MIS API ＋ Yahoo ＋ 官方 OpenAPI 三層備援)，確保拿到最新即時價"""
     hdr = {"User-Agent": "Mozilla/5.0"}
-    ok = lambda v: v not in (None, "-", "")
+    ok = lambda v: v not in (None, "-", "", "--", "---")
+    # 1. 第一層：證交所 / 櫃買 MIS 即時報價
     try:
         s = requests.Session()
-        s.get(MIS_BASE + "fibest.jsp", headers=hdr, timeout=3)
-        r = s.get(MIS_BASE + f"api/getStockInfo.jsp?ex_ch=tse_{stock_id}.tw|otc_{stock_id}.tw&json=1&delay=0", headers=hdr, timeout=3).json()
+        s.get(MIS_BASE + "fibest.jsp", headers=hdr, timeout=4)
+        r = s.get(MIS_BASE + f"api/getStockInfo.jsp?ex_ch=tse_{stock_id}.tw|otc_{stock_id}.tw&json=1&delay=0", headers=hdr, timeout=5).json()
         for info in r.get("msgArray", []):
             raw_p = info.get("z") if ok(info.get("z")) else info.get("pz")
             if ok(raw_p) and float(raw_p) > 0:
@@ -244,10 +245,10 @@ def fetch_realtime_quote(stock_id):
     except Exception as e:
         print(f"MIS 即時報價略過 ({stock_id}): {e}")
 
-    # 備援：Yahoo Finance 盤中即時報價（解決海外主機查詢部分上櫃股 MIS 逾時問題）
+    # 2. 第二層：Yahoo Finance 盤中即時報價
     for suf in (".TW", ".TWO"):
         try:
-            yr = requests.get("https://finance.yahoo." + f"com/v8/finance/chart/{stock_id}{suf}?interval=1m&range=1d", headers=hdr, timeout=4).json()
+            yr = requests.get("https://finance.yahoo." + f"com/v8/finance/chart/{stock_id}{suf}?interval=1m&range=1d", headers=hdr, timeout=5).json()
             res = yr.get("chart", {}).get("result")
             if res:
                 meta = res[0].get("meta", {})
@@ -261,6 +262,27 @@ def fetch_realtime_quote(stock_id):
                             "high": float(meta.get("regularMarketDayHigh") or cur),
                             "low": float(meta.get("regularMarketDayLow") or cur),
                             "volume": int(meta.get("regularMarketVolume") or 0), "date": d_str}
+        except Exception:
+            pass
+
+    # 3. 第三層：證交所 / 櫃買官方 OpenAPI 盤中/盤後行情
+    today_str = now_tw().strftime("%Y-%m-%d")
+    for url, kc, kp, ko, kh, kl, kv, mult in [
+        (TWSE_STOCK_URL, "Code", "ClosingPrice", "OpeningPrice", "HighestPrice", "LowestPrice", "TradeVolume", 1),
+        (TPEX_STOCK_URL, "SecuritiesCompanyCode", "Close", "Open", "High", "Low", "TradingShares", 1),
+    ]:
+        try:
+            rows = requests.get(url, headers=hdr, timeout=6).json()
+            if isinstance(rows, list):
+                for row in rows:
+                    if str(row.get(kc, "")).strip() == stock_id:
+                        p_str = str(row.get(kp, "")).replace(",", "").strip()
+                        if ok(p_str) and float(p_str) > 0:
+                            p = float(p_str)
+                            gf = lambda k: float(str(row.get(k, "")).replace(",", "")) if ok(str(row.get(k, "")).replace(",", "").strip()) else p
+                            v_str = str(row.get(kv, "")).replace(",", "").strip()
+                            v = int(float(v_str) * mult) if v_str.replace(".", "", 1).isdigit() else None
+                            return {"price": p, "yesterday": None, "open": gf(ko), "high": gf(kh), "low": gf(kl), "volume": v, "date": today_str}
         except Exception:
             pass
     return None
@@ -692,9 +714,9 @@ def analyze_single_stock_v6(stock_id, include_backtest=True, include_inst=True, 
     near_ma240 = (ma240 is not None and not pd.isna(ma240)) and near(ma240, 0.04)
     near_fib786 = near(fib786, 0.035)
     is_right_turn = (curr_c >= ma5 * 0.99 or curr_c > curr_o) and (rsi >= prev_rsi * 0.98)
-    has_wave_or_gap = any(k in b for b in buy_tags for k in ("C浪止跌", "島狀反轉", "破底翻", "多頭吞噬"))
+    has_wave_or_gap = any(k in b for b in buy_tags for k in ("C浪止跌", "島狀反轉", "破底翻", "多頭吞噬", "底部止跌"))
     inst_ok = (inst_5d > 0) if (inst_5d is not None) else True
-    cond_c_wave = has_wave_or_gap and curr_c >= ma5 * 0.995 and curr_c > curr_o and rsi <= 48 and (vol_ratio >= 1.20 or inst_ok)
+    cond_c_wave = has_wave_or_gap and (curr_c >= ma5 * 0.995 or "底部止跌" in buy_tags) and curr_c > curr_o and rsi <= 48 and (vol_ratio >= 1.20 or inst_ok or "底部止跌" in buy_tags)
     is_left_buy_ready = (((near_ma120 or near_ma240 or near_fib786) and (rsi <= R["c_rsi"] + 5 or ma20_bias <= -(R["c_bias"] * 85))
                          and is_right_turn) or cond_c_wave) and not sell_tags
 
@@ -779,7 +801,7 @@ def analyze_single_stock_v6(stock_id, include_backtest=True, include_inst=True, 
         stop_advice = f"{close_stop_txt}（防盤中洗盤）"
     elif is_left_buy_ready:
         mode, short_tag = "LEFT_BUY", "🧲超跌低接"
-        wave_c_tags = [b for b in buy_tags if any(k in b for k in ("C浪止跌", "島狀反轉", "破底翻", "多頭吞噬"))]
+        wave_c_tags = [b for b in buy_tags if any(k in b for k in ("C浪止跌", "島狀反轉", "破底翻", "多頭吞噬", "底部止跌"))]
         sup_lvl = wave_c_tags[0] if wave_c_tags else ("年線 240MA" if near_ma240 else ("半年線 120MA" if near_ma120 else "Fib 0.786 深水區"))
         action_summary = f"🧲 觸發 {sup_lvl} 低檔轉折買點（站上5日線止跌）！{pat_suffix}"
         buy_advice = f"{ft(curr_c * 0.985)} ~ {ft(curr_c)} 元（分批低成本卡位）"
@@ -826,7 +848,7 @@ def analyze_single_stock_v6(stock_id, include_backtest=True, include_inst=True, 
         "c1": c1_trend, "c2": c2_box, "c3": c3_clean_k, "c4": c4_break, "bt_label": bt_label,
         "action_summary": action_summary, "buy_advice": buy_advice, "sell_advice": sell_advice, "stop_advice": stop_advice,
     }
-    _ANALYZE_CACHE[cache_key] = (time.time() + 30, res)
+    _ANALYZE_CACHE[cache_key] = (time.time() + 10, res)
     return res
 
 
