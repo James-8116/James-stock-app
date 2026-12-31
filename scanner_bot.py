@@ -907,15 +907,19 @@ def merge_live(df, q, vol_factor=1.0):
 
 
 def sim_swing_exit(df):
-    """與 app.py render_chart 完全同步：追蹤近 60 日波段進場後的停利(+12%)/停損/保本/到期倒三角賣訊"""
+    """ATR 自適應動態分批停利（+8% ~ +22% 自動變動）＋移動保本抱波段：達動態停利先賣一半，餘抱守 5日線"""
     lb = min(60, len(df))
     if len(df) < 65:
         return []
     sub = df.iloc[-lb:]
     off, gap_min = len(df) - lb, max(3, lb // 12)
     _, st_dir_full = calc_supertrend(df, period=10, multiplier=3.0)
+    ma5_full = df["Close"].rolling(5).mean()
+    ma60_full = df["Close"].rolling(60).mean()
+    atr_full = calc_atr(df, 14)
 
-    holding, entry_p, entry_idx, peak_p = False, 0.0, 0, 0.0
+    holding, half_sold = False, False
+    entry_p, entry_idx, peak_p, dyn_tp = 0.0, 0, 0.0, R["take_profit"]
     last_bx_idx, last_sx_idx = -999, -999
     today_reasons = []
 
@@ -924,29 +928,49 @@ def sim_swing_exit(df):
             continue
         sl = df.iloc[:off + idx + 1]
         cur_c, cur_h = float(sub["Close"].iloc[idx]), float(sub["High"].iloc[idx])
+        cur_ma5 = float(ma5_full.iloc[off + idx])
+        cur_ma60 = float(ma60_full.iloc[off + idx])
         b, _ = detect_patterns(sl, True)
         if int(st_dir_full.iloc[off + idx]) == 1 and int(st_dir_full.iloc[off + idx - 1]) == -1:
             b = ["ST翻綠"] + b
         s = detect_sell(sl)
 
         if not holding and b and (idx - last_bx_idx >= gap_min):
-            holding, entry_p, entry_idx, peak_p = True, cur_c, idx, cur_c
+            holding, half_sold = True, False
+            entry_p, entry_idx, peak_p = cur_c, idx, cur_c
+            # 依進場當下 ATR 波動率＋多空位階自動算出動態半倉停利比例（+8.0% ~ +22.0%）
+            atr_v = float(atr_full.iloc[off + idx])
+            atr_pct = (atr_v / max(cur_c, 1e-6)) if not pd.isna(atr_v) else 0.025
+            raw_tp = min(max(atr_pct * 4.2, 0.08), 0.22)
+            dyn_tp = round(raw_tp * (0.85 if cur_c < cur_ma60 else 1.0), 3)
             last_bx_idx = idx
         elif holding:
             peak_p = max(peak_p, cur_h)
             sell_reasons = list(s)
+            full_exit = False
+
             if cur_c <= entry_p * (1 - R["close_stop"]):
                 sell_reasons.append(f"停損(-{R['close_stop']*100:.1f}%)")
-            elif peak_p >= entry_p * (1 + R["be_trigger"]) and cur_c <= entry_p * (1 + R["be_lock"]):
+                full_exit = True
+            elif not half_sold and peak_p >= entry_p * (1 + R["be_trigger"]) and cur_c <= entry_p * (1 + R["be_lock"]):
                 sell_reasons.append("保本出")
-            elif cur_c >= entry_p * (1 + R["take_profit"]):
-                sell_reasons.append(f"停利(+{R['take_profit']*100:.0f}%)")
+                full_exit = True
+            elif not half_sold and cur_c >= entry_p * (1 + dyn_tp):
+                # 首次達動態停利門檻：先賣一半落袋，剩餘部位繼續沿 5日線抱波段
+                half_sold = True
+                if idx == lb - 1:
+                    today_reasons.append((f"動態達標賣一半(+{dyn_tp*100:.1f}%｜餘抱守5日線)", entry_p))
+            elif half_sold and (cur_c < cur_ma5 or cur_c <= peak_p * 0.955):
+                # 剩餘半倉：跌破 5日線 或 從波段最高點回吐超過 4.5% 才全數獲利了結
+                sell_reasons.append("餘倉移動停利(破5日線/回吐)")
+                full_exit = True
             elif idx - entry_idx >= R["max_hold"]:
                 sell_reasons.append(f"到期({R['max_hold']}日)")
+                full_exit = True
 
-            if sell_reasons and (idx - last_sx_idx >= gap_min):
+            if sell_reasons and (full_exit or idx - last_sx_idx >= gap_min):
                 last_sx_idx = idx
-                holding = False
+                holding, half_sold = False, False
                 if idx == lb - 1:
                     today_reasons = [(r, entry_p) for r in sell_reasons]
     return today_reasons
