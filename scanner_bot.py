@@ -694,19 +694,25 @@ def build_box(title, color, items):
     for x in items:
         inst = f"法人{x['net']:+,}張" if FINMIND_TOKEN else ""
         pat = f"【{x['pat']}】" if x.get("pat") else ""
-        add_btn = BOX([T("＋", weight="bold", color="#FFFFFF", align="center")], flex=1, margin="sm", backgroundColor="#0F766E",
-                      cornerRadius="4px", paddingAll="2px", alignItems="center", justifyContent="center",
-                      action={"type": "message", "label": f"新增 {x['id']}", "text": f"新增 {x['id']}"})
+        # 點擊左側股票資訊區，直接發送代號查詢 K 線診斷圖
+        act_chart = {"type": "message", "label": f"查詢 {x['id']}", "text": x["id"]}
+        # 右側獨立「＋」按鈕，點擊直接加入自選股
+        add_btn = BOX(
+            [T("＋", weight="bold", color="#FFFFFF", align="center")],
+            flex=0, width="26px", margin="sm", backgroundColor="#0F766E",
+            cornerRadius="4px", paddingAll="2px", alignItems="center", justifyContent="center",
+            action={"type": "message", "label": f"新增 {x['id']}", "text": f"新增 {x['id']}"}
+        )
         rows.append(BOX([
-            BOX([T(f"{x['id']} {x['name']}", weight="bold", color="#0F172A", flex=4, wrap=True),
-                 T(x["pstr"], "xs", weight="bold", color="#DC2626" if "+" in x["pstr"] else "#16A34A", align="end", flex=4, adjustMode="shrink-to-fit"),
-                 add_btn],
-                "horizontal", alignItems="center"),
-            *([T(pat, "xs", color="#7C3AED", weight="bold", margin="xs", wrap=True)] if pat else []),
-            T(f"買點: {x['buy']} ｜ 停利: {x['sell']}", "xs", color="#334155", margin="xs", wrap=True),
-            T(f"防守: {x['stop']} ｜ {x['note']} {inst}".strip(), "xs", color="#64748B", margin="xs", wrap=True),
-        ], margin="md", paddingAll="8px", backgroundColor="#F8FAFC", cornerRadius="6px",
-           action={"type": "message", "label": f"查詢 {x['id']}", "text": x["id"]}))
+            BOX([
+                T(f"{x['id']} {x['name']}", weight="bold", color="#0F172A", flex=4, wrap=True, action=act_chart),
+                T(x["pstr"], "xs", weight="bold", color="#DC2626" if "+" in x["pstr"] else "#16A34A", align="end", flex=4, adjustMode="shrink-to-fit", action=act_chart),
+                add_btn
+            ], "horizontal", alignItems="center"),
+            *([T(pat, "xs", color="#7C3AED", weight="bold", margin="xs", wrap=True, action=act_chart)] if pat else []),
+            T(f"買點: {x['buy']} ｜ 停利: {x['sell']}", "xs", color="#334155", margin="xs", wrap=True, action=act_chart),
+            T(f"防守: {x['stop']} ｜ {x['note']} {inst}".strip(), "xs", color="#64748B", margin="xs", wrap=True, action=act_chart),
+        ], margin="md", paddingAll="8px", backgroundColor="#F8FAFC", cornerRadius="6px"))
     return BOX(rows, margin="md")
 
 
