@@ -1460,7 +1460,7 @@ def handle_text(user_text, user_id):
             "type": "bubble", "size": "mega",
             "header": BOX([
                 T(f"🔔 今日盤中買賣訊號總覽 ({len(merged)}筆)", "md", weight="bold", color="#FFFFFF"),
-                T(f"日期：{today_str}（依觸發時間排序）", "xs", color="#E2E8F0", margin="xs")
+                T(f"日期：{today_str}（依買賣分類＋股價由低到高）", "xs", color="#E2E8F0", margin="xs")
             ], backgroundColor="#7C2D12", paddingAll="14px"),
             "body": BOX(rows, paddingAll="12px")
         }
