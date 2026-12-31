@@ -643,29 +643,13 @@ def render_chart(df, title):
     if sid_match and FINMIND_TOKEN:
         chip = analyze_chips_detail(sid_match.group(1), FINMIND_TOKEN)
         if chip:
-            pos_pct = int((chip["score"] + 1.0) * 50)
             st.markdown(f"""
             <div style="border:1px solid rgba(128,128,128,0.28);border-radius:12px;padding:16px 20px;margin-top:8px;background:rgba(128,128,128,0.05);">
-              <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
-                <div>
-                  <div style="font-size:1.15rem;font-weight:700;">🏦 主力與大戶籌碼追蹤</div>
-                  <div style="font-size:1.0rem;font-weight:700;color:{chip['color']};margin-top:4px;">{chip['verdict']}</div>
-                  <div style="font-size:0.8rem;opacity:0.7;margin-top:2px;">集保最新統計日：{chip['hold_date'] or '近4週'}</div>
-                </div>
-                <div style="min-width:220px;flex:0 1 280px;">
-                  <div style="font-weight:700;color:{chip['color']};margin-bottom:4px;">籌碼多空指標：{chip['score']:+.2f}</div>
-                  <div style="position:relative;height:8px;background:linear-gradient(90deg,#EF4444,#F59E0B,#22C55E);border-radius:4px;">
-                    <div style="position:absolute;top:-5px;left:calc({pos_pct}% - 8px);width:16px;height:16px;border-radius:50%;background:#FFFFFF;border:3px solid #1E293B;"></div>
-                  </div>
-                  <div style="display:flex;justify-content:space-between;font-size:0.78rem;opacity:0.75;margin-top:4px;">
-                    <span>偏空(倒貨)</span><span>中性</span><span>偏多(吸貨)</span>
-                  </div>
-                </div>
-              </div>
-              <ul style="margin:12px 0 0 18px;padding:0;font-size:0.9rem;line-height:1.7;">
-                <li>{chip['bullets'][0]}</li>
-                <li>{chip['bullets'][1]}</li>
-                <li>{chip['bullets'][2]}</li>
+              <div style="font-size:1.15rem;font-weight:700;">🏦 主力與散戶籌碼追蹤</div>
+              <div style="font-size:1.0rem;font-weight:700;color:{chip['color']};margin-top:4px;">{chip['verdict']}</div>
+              <ul style="margin:10px 0 0 18px;padding:0;font-size:0.92rem;line-height:1.7;">
+                <li><b>三大法人：</b>近 5 日 <b>{chip['inst_5']:+,}</b> 張（外資 {chip['f_5']:+,} ／ 投信 {chip['t_5']:+,}）｜近 20 日 <b>{chip['inst_20']:+,}</b> 張</li>
+                <li><b>散戶指標：</b>近 5 日融資 <b>{chip['m_5']:+,}</b> 張 ｜ 融券 <b>{chip['s_5']:+,}</b> 張</li>
               </ul>
             </div>
             """, unsafe_allow_html=True)
