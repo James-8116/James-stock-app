@@ -753,6 +753,11 @@ def build_payload(twii, is_bear, bo, rb, lb, session_tag="📊盤後總結"):
         "type": "button", "style": "primary", "color": "#2563EB", "height": "sm", "margin": "sm" if all_codes else "none",
         "action": {"type": "uri", "label": "📈 開啟互動 K 線與賣點看板", "uri": APP_URL}
     })
+        if all_codes:
+            footer_btns.append({
+                "type": "button", "style": "primary", "color": "#0D9488", "height": "sm", "margin": "sm",
+                "action": {"type": "message", "label": "➕ 今日精選一鍵加入自選", "text": "今日精選加自選"}
+            })
 
     bubble = {
         "type": "bubble", "size": "mega",
