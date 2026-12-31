@@ -275,28 +275,6 @@ def fetch_realtime_quote(stock_id):
 
     return None
 
-    # 3. 第三層：證交所 / 櫃買官方 OpenAPI 盤中/盤後行情
-    today_str = now_tw().strftime("%Y-%m-%d")
-    for url, kc, kp, ko, kh, kl, kv, mult in [
-        (TWSE_STOCK_URL, "Code", "ClosingPrice", "OpeningPrice", "HighestPrice", "LowestPrice", "TradeVolume", 1),
-        (TPEX_STOCK_URL, "SecuritiesCompanyCode", "Close", "Open", "High", "Low", "TradingShares", 1),
-    ]:
-        try:
-            rows = requests.get(url, headers=hdr, timeout=6).json()
-            if isinstance(rows, list):
-                for row in rows:
-                    if str(row.get(kc, "")).strip() == stock_id:
-                        p_str = str(row.get(kp, "")).replace(",", "").strip()
-                        if ok(p_str) and float(p_str) > 0:
-                            p = float(p_str)
-                            gf = lambda k: float(str(row.get(k, "")).replace(",", "")) if ok(str(row.get(k, "")).replace(",", "").strip()) else p
-                            v_str = str(row.get(kv, "")).replace(",", "").strip()
-                            v = int(float(v_str) * mult) if v_str.replace(".", "", 1).isdigit() else None
-                            return {"price": p, "yesterday": None, "open": gf(ko), "high": gf(kh), "low": gf(kl), "volume": v, "date": today_str}
-        except Exception:
-            pass
-    return None
-
 
 def check_inst_buy_5d(stock_id):
     if not FINMIND_TOKEN:
