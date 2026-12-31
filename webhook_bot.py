@@ -1890,7 +1890,7 @@ def serve_stock_chart(sid):
                     ax.scatter(idx, h[idx] * 1.015, marker="v", color="#10B981", s=75, zorder=5)
                     sell_pts.append((idx, h[idx], s_tags[0]))
 
-        def _place_smart_label(target_x, target_y, text, is_buy, used_boxes):
+            def _place_smart_label(target_x, target_y, text, is_buy, used_boxes):
                 y_span = max(y_max_v - y_min_v, 1e-6)
                 x_cands = [target_x - 7, target_x - 4, target_x - 10, target_x + 2, target_x - 13]
                 y_offsets = [-0.22, -0.30, 0.25, 0.34, -0.15, 0.18] if is_buy else [0.24, 0.33, -0.22, -0.30, 0.16, -0.16]
@@ -1938,13 +1938,6 @@ def serve_stock_chart(sid):
             if sell_pts:
                 si, sh, stag = sell_pts[-1]
                 _place_smart_label(si, sh, f"▼ {stag if has_zh else 'SELL'} {ft(sh)}", False, used_boxes)
-
-        # 座標軸與樣式設定
-        raw_dates = df.index[-len(sub):]
-        tick_pos = np.linspace(0, len(sub) - 1, 5, dtype=int)
-        tick_lbls = [d.strftime("%m/%d") if hasattr(d, "strftime") else str(d)[5:10] for d in raw_dates[tick_pos]]
-        ax_vol.set_xticks(tick_pos)
-        ax_vol.set_xticklabels(tick_lbls)
 
         pad_y = (y_max_v - y_min_v) * 0.16
         ax.set_ylim(y_min_v - pad_y, y_max_v + pad_y)
