@@ -254,9 +254,10 @@ def fetch_realtime_quote(stock_id):
 
     # 2. 第二層：Yahoo Finance 盤中即時報價（三段字串相加，防止自動轉超連結吃掉 query1）
     yf_chart_api = "".join(["ht", "tps://qu", "ery1.fi", "nance.ya", "hoo.co", "m/v8/fi", "nance/ch", "art/"])
-    for suf in (".TW", ".TWO"):
+    symbols = ["%5ETWII"] if stock_id.lower() == "t00" else [f"{stock_id}.TW", f"{stock_id}.TWO"]
+    for sym in symbols:
         try:
-            yr = requests.get(f"{yf_chart_api}{stock_id}{suf}?interval=1m&range=1d", headers=hdr, timeout=6).json()
+            yr = requests.get(f"{yf_chart_api}{sym}?interval=1m&range=1d", headers=hdr, timeout=6).json()
             res = yr.get("chart", {}).get("result")
             if res:
                 meta = res[0].get("meta", {})
