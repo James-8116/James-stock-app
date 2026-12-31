@@ -969,19 +969,26 @@ def sim_swing_exit(df):
         else:
             peak_p = max(peak_p, cur_h)
             atr_v = float(atr_full.iloc[i]) if not pd.isna(atr_full.iloc[i]) else entry_p * 0.025
-            dyn_trig = min(max((atr_v / max(entry_p, 1e-6)) * 2.8, 0.065), 0.14)
+            atr_pct = atr_v / max(entry_p, 1e-6)
+            trend_mult = 0.80 if entry_p < m60 else 1.0
+            dyn_trig = atr_pct * 2.2 * trend_mult
+            high_trig = atr_pct * 3.3 * trend_mult
             armed = peak_p >= entry_p * (1 + dyn_trig)
-            hit_trail = armed and (cur_c < m20 * 0.995 or cur_c <= peak_p - atr_v * 3.2) and cur_c < prev_c
-            hit_top = armed and any(k in t for t in s for k in ("夜星", "吞噬", "避雷針", "M頭", "破月線")) and cur_c < cur_o
-            hit_stop = cur_c <= entry_p * 0.935 or cur_l <= entry_p * 0.895
+            high_profit = peak_p >= entry_p * (1 + high_trig)
+            hit_lock_high = high_profit and (cur_c < m5 or cur_c <= peak_p - atr_v * 1.4) and cur_c < prev_c
+            hit_trail = armed and (cur_c < m20 * 0.995 or cur_c <= peak_p - atr_v * 2.6) and cur_c < prev_c
+            hit_top = armed and any(k in t for t in s for k in ("夜星", "吞噬", "避雷針", "M頭", "破月線", "爆量長黑")) and cur_c < cur_o
+            hit_stop = cur_c <= entry_p - atr_v * 2.2 or cur_l <= entry_p - atr_v * 3.2
 
             sell_reasons = []
             if hit_stop:
-                sell_reasons.append(f"動態停損(-{R['close_stop']*100:.1f}%)")
+                sell_reasons.append(f"ATR動態停損(-{atr_pct*2.2*100:.1f}%)")
             elif hit_top:
                 sell_reasons.extend(s)
+            elif hit_lock_high:
+                sell_reasons.append(f"ATR高檔鎖利(獲利逾{high_trig*100:.1f}%轉弱)")
             elif hit_trail:
-                sell_reasons.append("動態移動停利(破月線/回吐3.2xATR)")
+                sell_reasons.append("ATR移動停利(破月線/回吐2.6xATR)")
 
             if sell_reasons and (idx - last_sx_idx >= gap_min):
                 last_sx_idx = idx
