@@ -1164,7 +1164,7 @@ def build_alert_payload(items, twii, now, history=None):
 
 
 def alert_main():
-    """盤中輪詢自選股：有「新」的買賣訊號才推播；同一檔同一訊號當天只推一次（記錄在 alert_state.json）"""
+    """盤中輪詢自選股與盤後精選：同檔股票當日買／賣各只主動推播 1 次（記錄在 alert_state.json）"""
     now = now_tw()
     if now.weekday() >= 5 or not (dtime(9, 0) <= now.time() <= dtime(13, 35)):
         print("非盤中時段，略過")
@@ -1180,50 +1180,97 @@ def alert_main():
         return
     print(f"盤中監控共 {len(codes)} 檔（自選 {len(wl_codes)} 檔 + 盤後精選 {len(pick_codes)} 檔）")
     quotes = get_live_quotes(codes)
-    dates = {q["date"] for q in quotes.values() if q["date"]}
-    if not quotes or (dates and now.strftime("%Y-%m-%d") not in dates):
-        print("無即時報價或今日休市，略過")
+    dates = {q["date"] for q in quotes.values() if q.get("date")}
+    today = now.strftime("%Y-%m-%d")
+    if not quotes or today not in dates:
+        print(f"今日 ({today}) 無盤中交易資料（假日或尚未開盤），略過")
         return
-    twii = get_twii(60)
-    is_bear = bool(twii and twii["close"] < twii["ma60"])
-    mdata = download_all([c + quotes[c]["suffix"] for c in codes if c in quotes])
-    state = load_alert_state(now.strftime("%Y-%m-%d"))
-    vf, new, keys = volume_factor(now), [], []
-    TREND_BUY_KEYS = ("突破", "主升", "翻綠", "穿三線", "旗型", "三角", "島狀", "吞噬", "止跌", "破底翻", "引擎A", "引擎C")
-    for code in codes:
-        q = quotes.get(code)
-        df = mdata.get(code + q["suffix"]) if q else None
-        if df is None:
-            continue
+
+    state = load_alert_state(today)
+    # 同檔股票當日同方向（buy / sell）只主動推播 1 次，徹底防止洗版與額度浪費
+    sent = set()
+    for s_key in state.get("sent", []):
+        parts = s_key.split("|")
+        if len(parts) >= 2:
+            sent.add(f"{parts[0]}|{parts[1]}")
+
+    df_map = download_history(list(quotes.keys()), period="1y")
+    twii = fetch_twii()
+    is_bear = twii["bear"] if twii else False
+
+    picks_map = {}
+    if GH_TOKEN and GH_REPO:
         try:
-            done = df[df.index.strftime("%Y-%m-%d") < now.strftime("%Y-%m-%d")]
-            df["Volume"] = df["Volume"].astype(float)
-            df = merge_live(df, q, vf)
-            cc, pc = float(df["Close"].iloc[-1]), float(df["Close"].iloc[-2])
-            px = f"{fmt_tick(cc, code.startswith('00'))} ({(cc - pc) / pc * 100:+.1f}%)"
+            r_pk = requests.get(f"{GH_API_BASE}{GH_REPO}/contents/daily_picks.json",
+                                headers={"Authorization": f"token {GH_TOKEN}", "Accept": "application/vnd.github.v3+json"}, timeout=5)
+            if r_pk.status_code == 200:
+                pk_json = json.loads(base64.b64decode(r_pk.json()["content"]).decode("utf-8"))
+                picks_map = pk_json.get("picks", {}) if isinstance(pk_json, dict) else {}
+        except Exception:
+            pass
+    if not picks_map and os.path.exists(PICKS_FILE):
+        try:
+            with open(PICKS_FILE, encoding="utf-8") as f:
+                pk_json = json.load(f)
+            picks_map = pk_json.get("picks", {}) if isinstance(pk_json, dict) else {}
+        except Exception:
+            pass
 
-            t_alerts = touch_alerts(done, q, code.startswith("00"))
-            c_alerts = collect_alerts(code, df, q["name"], is_bear)
-            if any(k == "buy" and any(kw in t for kw in TREND_BUY_KEYS) for k, t, _ in c_alerts):
-                t_alerts = [a for a in t_alerts if not (a[0] == "sell" and "高出目標" in a[1])]
+    new, keys = [], []
+    hist_list = state.setdefault("history", [])
+    hist_keys = {"|".join(h.split("|")[:3]) + "|" + h.split("|")[4] for h in hist_list if len(h.split("|")) >= 5}
+    hist_changed = False
 
-            for kind, tag, detail in t_alerts + c_alerts:
-                key = f"{code}|{kind}|{tag}"
-                if key not in state["sent"]:
-                    new.append((code, q["name"], px, kind, tag, detail))
-                    keys.append(key)
-                    clean_px = px.split(" ")[0]
-                    state.setdefault("history", []).append(f"{code}|{q['name']}|{kind}|{clean_px}|{tag}")
-        except Exception as e:
-            print(f"{code} 評估失敗：{e}")
+    for code, q in quotes.items():
+        df = df_map.get(code)
+        if df is None or len(df) < 35:
+            continue
+        df = merge_live(df, q)
+        is_etf = code.startswith("00")
+        ft = lambda v: fmt_tick(v, is_etf)
+        name = q["name"] or code
+        chg = (q["price"] - q["yesterday"]) / q["yesterday"] * 100
+        px = f"{ft(q['price'])} ({chg:+.1f}%)"
+
+        stock_sigs = []
+        if code in picks_map:
+            pk = picks_map[code]
+            b_low, b_high = pk.get("buy_low"), pk.get("buy_high")
+            s_tgt = pk.get("sell_target")
+            if b_low and b_high and (b_low * 0.995 <= q["low"] <= b_high * 1.005):
+                stock_sigs.append(("buy", f"🎯到價：{pk.get('buy_label', '低接目標')} {ft(b_high)}",
+                                   f"現價 {ft(q['price'])}｜盤中低 {ft(q['low'])}｜防守：{pk.get('stop', '')}"))
+            if s_tgt and (q["high"] >= s_tgt * 0.995):
+                stock_sigs.append(("sell", f"🎯到價：{pk.get('sell_label', '高出目標')} {ft(s_tgt)}",
+                                   f"現價 {ft(q['price'])}｜盤中高 {ft(q['high'])}｜觸及預設停利區間，建議分批落袋"))
+
+        stock_sigs.extend(collect_alerts(code, df, name, is_bear))
+
+        for kind, tag, detail in stock_sigs:
+            h_uid = f"{code}|{kind}|{tag}"
+            if h_uid not in hist_keys:
+                hist_keys.add(h_uid)
+                hist_list.append(f"{code}|{name}|{kind}|{ft(q['price'])}|{tag}")
+                hist_changed = True
+
+            dedup_key = f"{code}|{kind}"
+            if dedup_key not in sent:
+                sent.add(dedup_key)
+                keys.append(dedup_key)
+                new.append((code, name, px, kind, tag, detail))
+
     if not new:
-        print("沒有新的買賣訊號")
+        if hist_changed:
+            with open(ALERT_STATE_FILE, "w", encoding="utf-8") as f:
+                json.dump(state, f, ensure_ascii=False, indent=1)
+        print("盤中監控無新訊號")
         return
+
     resp = requests.post(LINE_PUSH_URL, headers={"Content-Type": "application/json", "Authorization": f"Bearer {LINE_TOKEN}"},
                          json=build_alert_payload(new, twii, now, state.get("history", [])), timeout=15)
     print("LINE Push Status:", resp.status_code, resp.text)
     if resp.status_code == 200:
-        state["sent"] += keys
+        state["sent"] = sorted(sent)
         with open(ALERT_STATE_FILE, "w", encoding="utf-8") as f:
             json.dump(state, f, ensure_ascii=False, indent=1)
         if GH_TOKEN and GH_REPO:
@@ -1238,7 +1285,7 @@ def alert_main():
                              headers={"Authorization": f"token {GH_TOKEN}", "Accept": "application/vnd.github.v3+json"},
                              json=payload, timeout=8)
             except Exception as e:
-                print("同步雲端 alert_state 失敗：", e)
+                print("同步雲端 alert_state 失敗:", e)
 def _update_market_live(mdata):
     """用證交所/櫃買 OpenAPI 盤中即時成交價與成交量，批次更新全市場日K的最後一根"""
     now = now_tw()
