@@ -1404,20 +1404,11 @@ with t3:
     has_dp = bool(dp and dp.get("all_ids"))
     if has_dp:
         st.info(f"📅 盤後精選 **{dp.get('updated_at', '')}**（{len(dp['all_ids'])} 檔：{', '.join(dp['all_ids'])}）")
-    btn_cols = st.columns(3) if has_dp else [st.container()]
+    btn_cols = st.columns(2) if has_dp else [st.container()]
     if has_dp and btn_cols[0].button("📥 匯入精選", use_container_width=True):
         cur_list = st.session_state.get("wcodes", load_watchlist_gh())
         merged = list(dict.fromkeys(cur_list + [str(x) for x in dp["all_ids"]]))
         sync_watch(merged, toast=f"✅ 已將盤後精選合併至雲端自選股（共 {len(merged)} 檔）！")
-    if has_dp:
-        fubon_txt = "\n".join([str(x) for x in dp["all_ids"]])
-        btn_cols[1].download_button(
-            "📤 匯出富邦自選檔",
-            data=fubon_txt,
-            file_name=f"fubon_picks_{datetime.now(timezone(timedelta(hours=8))).strftime('%Y%m%d')}.txt",
-            mime="text/plain",
-            use_container_width=True
-        )
     if btn_cols[-1].button("⚡ 即時股價", use_container_width=True):
         st.session_state["live_on"] = True
         get_live.clear(); dl_single.clear(); get_twii.clear()
