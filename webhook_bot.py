@@ -1310,6 +1310,7 @@ def handle_text(user_text, user_id):
     wl = get_user_watchlist(user_id)
     full = lambda pat: re.fullmatch(pat, user_text, re.IGNORECASE)
     if any(k in str(user_text) for k in ("今日精選", "一鍵加自選", "全部加入自選")):
+        _say = lambda m: {"type": "text", "text": str(m)}
         try:
             import base64
             picks_data = {}
@@ -1339,28 +1340,28 @@ def handle_text(user_text, user_id):
                     if cs.isdigit() and len(cs) == 4 and cs not in new_codes:
                         new_codes.append(cs)
             if not new_codes:
-                return say("⚠️ 目前雲端尚無今日精選名單，請先輸入「選股」掃描後再執行一鍵加入！")
+                return _say("⚠️ 目前雲端尚無今日精選名單，請先輸入「選股」掃描後再執行一鍵加入！")
 
-            max_wl = max(int(R.get("max_watchlist", 20)), 30)
+            max_wl = 30
             added, skipped = [], []
-            with _WL_LOCK:
-                for c in new_codes:
-                    if c in wl:
-                        skipped.append(c)
-                    elif len(wl) < max_wl:
-                        wl.append(c)
-                        added.append(c)
-                if added:
-                    save_watchlists()
+            for c in new_codes:
+                if c in wl:
+                    skipped.append(c)
+                elif len(wl) < max_wl:
+                    wl.append(c)
+                    added.append(c)
+            if added:
+                save_watchlists()
             msg_lines = [f"✅ 今日精選一鍵同步完成（目前自選共 {len(wl)}/{max_wl} 檔）"]
             if added:
                 msg_lines.append(f"➕ 新加入：{', '.join(added)}")
             if skipped:
                 msg_lines.append(f"• 已在清單中：{', '.join(skipped)}")
             msg_lines.append("🔔 盤中警報與 Streamlit 看板已同步開始監控！")
-            return say("\n".join(msg_lines))
+            return _say("\n".join(msg_lines))
         except Exception as e:
-            return say(f"⚠️ 今日精選同步失敗：{e}")
+            return _say(f"⚠️ 今日精選同步失敗：{e}")
+
     
     if full(r"(建立選單|設定選單|richmenu)"):
         return say(setup_rich_menu())
