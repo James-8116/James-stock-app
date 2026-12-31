@@ -488,60 +488,78 @@ def render_chart(df, title):
     fig.add_trace(go.Scatter(x=ds, y=np.where(st_dir_sub == 1, st_line_sub, np.nan), mode="lines", name="ST支撐", line=dict(color="#0D9488", width=2.0), connectgaps=False))
     fig.add_trace(go.Scatter(x=ds, y=np.where(st_dir_sub == -1, st_line_sub, np.nan), mode="lines", name="ST壓力", line=dict(color="#BE185D", width=1.8, dash="dash"), connectgaps=False))
 
-    # 買賣訊號標記（精簡字體與偏移，避免互相遮擋）
+    # 買賣訊號標記（左側止跌低接＋順勢突破，嚴格一買配一賣，直接標示買進/賣出）
     bx, by, bt, sx, sy, stxt = [], [], [], [], [], []
     off, gap_min = len(df) - lb, max(3, lb // 12)
     holding, half_sold = False, False
     entry_p, entry_idx, peak_p, dyn_tp = 0.0, 0, 0.0, R["take_profit"]
     rsi_all = calc_rsi(df["Close"], 14)
     ma5_all = df["Close"].rolling(5).mean()
+    ma20_all = df["Close"].rolling(20).mean()
     ma60_all = df["Close"].rolling(60).mean()
+    ma120_all = df["Close"].rolling(120).mean()
+    ma240_all = df["Close"].rolling(240).mean()
+    vol_ma5_all = df["Volume"].rolling(5).mean()
     atr_all = calc_atr(df, 14)
 
     for idx in range(lb):
         if off + idx < 60:
             continue
-        sl = df.iloc[:off + idx + 1]
-        cur_c, cur_h, cur_l = float(sub["Close"].iloc[idx]), float(sub["High"].iloc[idx]), float(sub["Low"].iloc[idx])
-        cur_ma5 = float(ma5_all.iloc[off + idx])
-        cur_ma60 = float(ma60_all.iloc[off + idx])
-        b, _ = detect_patterns(sl, True, rsi_all.iloc[off + idx])
-        if int(st_dir_full.iloc[off + idx]) == 1 and int(st_dir_full.iloc[off + idx - 1]) == -1:
-            b = ["ST翻綠"] + b
-        s = detect_sell(sl, rsi_all.iloc[off + idx])
+        i = off + idx
+        sl = df.iloc[:i + 1]
+        cur_c, cur_o, cur_h, cur_l = float(sub["Close"].iloc[idx]), float(sub["Open"].iloc[idx]), float(sub["High"].iloc[idx]), float(sub["Low"].iloc[idx])
+        prev_c = float(df["Close"].iloc[i - 1])
+        cur_ma5 = float(ma5_all.iloc[i])
+        cur_ma20 = float(ma20_all.iloc[i])
+        cur_ma60 = float(ma60_all.iloc[i])
+        cur_ma120 = float(ma120_all.iloc[i]) if not pd.isna(ma120_all.iloc[i]) else cur_ma60
+        cur_ma240 = float(ma240_all.iloc[i]) if (len(df) >= 240 and not pd.isna(ma240_all.iloc[i])) else None
+        h60 = float(df["High"].iloc[max(0, i - 59):i + 1].max())
+        l60 = float(df["Low"].iloc[max(0, i - 59):i + 1].min())
+        sw = max(h60 - l60, 1e-6)
+        f6, f7 = h60 - sw * 0.618, h60 - sw * 0.786
+        vr = float(df["Volume"].iloc[i]) / max(float(vol_ma5_all.iloc[i]), 1.0)
+        s = detect_sell(sl, rsi_all.iloc[i])
 
-        if not holding and b and (not bx or idx - ds.index(bx[-1]) >= gap_min):
-            bx.append(ds[idx]); by.append(cur_l * 0.982); bt.append(f"{' '.join(b)} {cur_c:.1f}")
-            holding, half_sold = True, False
-            entry_p, entry_idx, peak_p = cur_c, idx, cur_c
-            atr_v = float(atr_all.iloc[off + idx])
-            atr_pct = (atr_v / max(cur_c, 1e-6)) if not pd.isna(atr_v) else 0.025
-            raw_tp = min(max(atr_pct * 4.2, 0.08), 0.22)
-            dyn_tp = round(raw_tp * (0.85 if cur_c < cur_ma60 else 1.0), 3)
-        elif holding:
+        if not holding:
+            near_sup = (
+                abs(cur_l - f6) / f6 <= 0.028 or abs(cur_c - f6) / f6 <= 0.028 or
+                abs(cur_l - f7) / f7 <= 0.035 or abs(cur_c - f7) / f7 <= 0.035 or
+                abs(cur_l - cur_ma120) / cur_ma120 <= 0.035 or
+                (cur_ma240 is not None and abs(cur_l - cur_ma240) / cur_ma240 <= 0.035) or
+                cur_l <= l60 * 1.015
+            )
+            left_turn = near_sup and cur_c > cur_o and cur_c >= cur_ma5 * 0.992 and (cur_c > prev_c or (cur_c - cur_o) / max(cur_o, 1e-6) >= 0.01)
+            right_bo = (cur_c > cur_ma20 > cur_ma60) and cur_c > cur_o and (cur_c - prev_c) / max(prev_c, 1e-6) >= 0.018 and vr >= 1.2
+            if not s and (left_turn or right_bo) and (not bx or idx - ds.index(bx[-1]) >= gap_min):
+                bx.append(ds[idx]); by.append(cur_l * 0.982); bt.append(f"買進 {cur_c:.1f}")
+                holding, half_sold = True, False
+                entry_p, entry_idx, peak_p = cur_c, idx, cur_c
+                atr_v = float(atr_all.iloc[i])
+                atr_pct = (atr_v / max(cur_c, 1e-6)) if not pd.isna(atr_v) else 0.025
+                raw_tp = min(max(atr_pct * 4.2, 0.08), 0.22)
+                dyn_tp = round(raw_tp * (0.85 if cur_c < cur_ma60 else 1.0), 3)
+        else:
             peak_p = max(peak_p, cur_h)
-            sell_reasons = list(s)
             full_exit = False
+            hit_reb_tp = (entry_p < cur_ma20 and cur_h >= cur_ma20 * 0.995 and cur_c < cur_o and cur_c >= entry_p * 1.02)
 
-            if cur_c <= entry_p * (1 - R["close_stop"]):
-                sell_reasons.append(f"停損(-{R['close_stop']*100:.1f}%)")
+            if cur_c <= entry_p * (1 - R["close_stop"]) or cur_l <= entry_p * (1 - R["disaster_stop"]):
                 full_exit = True
-            elif not half_sold and peak_p >= entry_p * (1 + R["be_trigger"]) and cur_c <= entry_p * (1 + R["be_lock"]):
-                sell_reasons.append("保本出")
+            elif not half_sold and peak_p >= entry_p * (1 + R["be_trigger"]) and cur_c <= max(entry_p * (1 + R["be_lock"]), cur_ma5):
                 full_exit = True
-            elif not half_sold and cur_c >= entry_p * (1 + dyn_tp):
+            elif not half_sold and (cur_c >= entry_p * (1 + dyn_tp) or hit_reb_tp):
                 half_sold = True
-                sx.append(ds[idx]); sy.append(cur_h * 1.018); stxt.append(f"動態賣一半(+{dyn_tp*100:.1f}%) {cur_h:.1f}")
+                sx.append(ds[idx]); sy.append(cur_h * 1.018); stxt.append(f"賣一半 {cur_h:.1f}")
             elif half_sold and (cur_c < cur_ma5 or cur_c <= peak_p * 0.955):
-                sell_reasons.append("餘倉移動停利")
                 full_exit = True
-            elif idx - entry_idx >= R["max_hold"]:
-                sell_reasons.append(f"到期({R['max_hold']}日)")
+            elif idx - entry_idx >= R["max_hold"] or (s and cur_c >= entry_p * 1.015):
                 full_exit = True
 
-            if sell_reasons and (full_exit or not sx or idx - ds.index(sx[-1]) >= gap_min):
-                sx.append(ds[idx]); sy.append(cur_h * 1.018); stxt.append(f"{' '.join(sell_reasons)} {cur_h:.1f}")
+            if full_exit:
+                sx.append(ds[idx]); sy.append(cur_h * 1.018); stxt.append(f"賣出 {cur_h:.1f}")
                 holding, half_sold = False, False
+
 
     if bx:
         fig.add_trace(go.Scatter(x=bx, y=by, mode="markers" if compact else "markers+text", name="買點", **({"hovertext": bt, "hoverinfo": "text"} if compact else {"text": bt, "textposition": "bottom center", "textfont": dict(color="#DC2626", size=10)}), marker=dict(symbol="triangle-up", size=10, color="#EF4444")))
