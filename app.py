@@ -544,12 +544,14 @@ def render_chart(df, title):
             atr_v = float(atr_all.iloc[i]) if not pd.isna(atr_all.iloc[i]) else entry_p * 0.025
             atr_pct = atr_v / max(entry_p, 1e-6)
             trend_mult = 0.80 if entry_p < cur_ma60 else 1.0
-            dyn_trig = atr_pct * 1.6 * trend_mult
-            high_trig = atr_pct * 2.1 * trend_mult
+            vol_regime = (h60 - l60) / max(l60, 1e-6)
+            base_mult = min(max(2.6 - vol_regime * 2.5, 1.85), 2.6)
+            dyn_trig = atr_pct * base_mult * trend_mult
+            high_trig = atr_pct * (base_mult * 1.3) * trend_mult
             armed = peak_p >= entry_p * (1 + dyn_trig)
             high_profit = peak_p >= entry_p * (1 + high_trig)
-            hit_lock_high = high_profit and (cur_c < cur_ma5 or cur_c <= peak_p - atr_v * 1.1) and cur_c < prev_c
-            hit_trail = armed and (cur_c < cur_ma20 * 0.995 or cur_c <= peak_p - atr_v * 1.8) and cur_c < prev_c
+            hit_lock_high = high_profit and (cur_c < cur_ma5 or cur_c <= peak_p - atr_v * (base_mult * 0.65)) and cur_c < prev_c
+            hit_trail = armed and (cur_c < cur_ma20 * 0.995 or cur_c <= peak_p - atr_v * base_mult) and cur_c < prev_c
             hit_top = armed and any(k in t for t in s for k in ("夜星", "吞噬", "避雷針", "M頭", "破月線", "爆量長黑")) and cur_c < cur_o
             hit_stop = cur_c <= entry_p * 0.935 or cur_l <= entry_p * 0.895
 
