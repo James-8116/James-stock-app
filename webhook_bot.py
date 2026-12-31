@@ -384,6 +384,19 @@ def detect_chart_patterns(df):
         if gap_down_lvl and l > float(df["High"].iloc[-2]) * 1.003 and c > o and c >= gap_down_lvl:
             buy.append("島狀反轉")
 
+    # 2.5 底部止跌（折衷條件：高於昨收，或開低走高紅 K 實體拉升 >= 1.2% 且收在當日高點附近，與 scanner_bot 同步）
+    if not buy and len(df) >= 60:
+        ma20_b, ma60_b = float(df["Close"].rolling(20).mean().iloc[-1]), float(df["Close"].rolling(60).mean().iloc[-1])
+        ma240_b = float(df["Close"].rolling(240).mean().iloc[-1]) if len(df) >= 240 else None
+        has_240 = ma240_b is not None and not pd.isna(ma240_b)
+        lp = float(df["Low"].iloc[-2])
+        rsi_b = float(calculate_rsi(df["Close"], 14).iloc[-1])
+        strong_pull = (c > cp) or (c > o and (c - o) / max(o, 1e-6) >= 0.012 and c >= h - (h - l) * 0.25)
+        below_240 = has_240 and l < ma240_b * 0.985 and c > o and strong_pull and l >= lp * 0.995
+        deep_bot = (not has_240) and c < ma60_b * 0.84 and (rsi_b <= 34.0 or (c - ma20_b) / ma20_b <= -0.09) and strong_pull and l >= lp * 0.985
+        if below_240 or deep_bot:
+            buy.append("底部止跌")
+
     # 3. 自適應多時間尺度艾略特波浪理論（讀取 rules.json 可調時間 + ATR 動態轉折）
     if len(df) >= min(R["wave_short_days"], 80):
         cs = df["Close"]
