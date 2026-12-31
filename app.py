@@ -790,7 +790,7 @@ def inst_5d(sid, token):
 
 @st.cache_data(ttl=1800)
 def analyze_chips_detail(sid, token):
-    """抓取 FinMind 集保大戶分級與近20日三大法人動向，判斷主力有沒有跑掉"""
+    """抓取 FinMind 近 20 日三大法人與融資券/借券動向，綜合判讀主力與散戶籌碼流向"""
     if not token or not str(sid).isdigit() or str(sid).startswith("00"):
         return None
     try:
@@ -798,56 +798,53 @@ def analyze_chips_detail(sid, token):
         r_inst = requests.get(FINMIND_URL, timeout=7, params={
             "dataset": "TaiwanStockInstitutionalInvestorsBuySell", "data_id": sid, "start_date": start_d, "token": token
         }).json()
-        r_hold = requests.get(FINMIND_URL, timeout=7, params={
-            "dataset": "TaiwanStockHoldingSharesPer", "data_id": sid, "start_date": start_d, "token": token
+        r_marg = requests.get(FINMIND_URL, timeout=7, params={
+            "dataset": "TaiwanStockMarginPurchaseShortSale", "data_id": sid, "start_date": start_d, "token": token
         }).json()
 
         inst_5, inst_20, f_5, t_5 = 0, 0, 0, 0
         if r_inst.get("msg") == "success" and r_inst.get("data"):
             df_i = pd.DataFrame(r_inst["data"])
             df_i["net"] = (df_i["buy"] - df_i["sell"]) / 1000.0
-            dates_i = sorted(df_i["date"].unique())
-            d5, d20 = set(dates_i[-5:]), set(dates_i[-20:])
+            dates = sorted(df_i["date"].unique())
+            d5, d20 = dates[-5:], dates[-20:]
             inst_5 = int(round(df_i[df_i["date"].isin(d5)]["net"].sum()))
             inst_20 = int(round(df_i[df_i["date"].isin(d20)]["net"].sum()))
-            f_5 = int(round(df_i[df_i["date"].isin(d5) & df_i["name"].str.contains("Foreign", na=False)]["net"].sum()))
-            t_5 = int(round(df_i[df_i["date"].isin(d5) & df_i["name"].str.contains("Investment_Trust", na=False)]["net"].sum()))
+            f_5 = int(round(df_i[(df_i["date"].isin(d5)) & (df_i["name"].str.contains("Foreign", na=False))]["net"].sum()))
+            t_5 = int(round(df_i[(df_i["date"].isin(d5)) & (df_i["name"].str.contains("Investment_Trust", na=False))]["net"].sum()))
 
-        big_pct, big_diff, mid_people_diff, retail_diff, hold_date = 0.0, 0.0, 0, 0.0, ""
-        if r_hold.get("msg") == "success" and r_hold.get("data"):
-            df_h = pd.DataFrame(r_hold["data"])
-            dates_h = sorted(df_h["date"].unique())
-            if len(dates_h) >= 2:
-                hold_date = dates_h[-1]
-                cur_h, prev_h = df_h[df_h["date"] == dates_h[-1]], df_h[df_h["date"] == dates_h[-2]]
-                is_1000 = lambda d: d["HoldingSharesLevel"].astype(str).str.contains("1,000|more", na=False)
-                is_400 = lambda d: d["HoldingSharesLevel"].astype(str).str.contains("400-600|600-800|800-1,000", na=False)
-                is_retail = lambda d: d["HoldingSharesLevel"].astype(str).str.contains("1-999|1,000-5,000|5,001-10,000|10,001-15,000|15,001-20,000|20,001-30,000|30,001-40,000|40,001-50,000", na=False)
-                big_pct = float(cur_h[is_1000(cur_h)]["percent"].sum())
-                big_diff = round(big_pct - float(prev_h[is_1000(prev_h)]["percent"].sum()), 2)
-                mid_people_diff = int(cur_h[is_400(cur_h)]["people"].sum() - prev_h[is_400(prev_h)]["people"].sum())
-                retail_diff = round(float(cur_h[is_retail(cur_h)]["percent"].sum()) - float(prev_h[is_retail(prev_h)]["percent"].sum()), 2)
+        m_5, s_5 = 0, 0
+        if r_marg.get("msg") == "success" and r_marg.get("data"):
+            df_m = pd.DataFrame(r_marg["data"]).sort_values("date")
+            if "MarginPurchaseTodayBalance" in df_m.columns:
+                df_m["m_diff"] = df_m["MarginPurchaseTodayBalance"] - df_m["MarginPurchaseYesterdayBalance"]
+                m_5 = int(round(df_m.tail(5)["m_diff"].sum()))
+            if "ShortSaleTodayBalance" in df_m.columns:
+                df_m["s_diff"] = df_m["ShortSaleTodayBalance"] - df_m["ShortSaleYesterdayBalance"]
+                s_5 = int(round(df_m.tail(5)["s_diff"].sum()))
 
-        score = 0.0
-        score += max(min(big_diff * 0.45, 0.45), -0.45)
-        score += max(min(inst_5 / 3000.0, 0.35), -0.35)
-        score += max(min(inst_20 / 10000.0, 0.20), -0.20)
-        score = round(max(min(score, 1.0), -1.0), 2)
-
-        if score >= 0.20:
-            verdict, color = "🟢 主力吸貨集中 — 籌碼偏多（沒跑）", "#16A34A"
-        elif score <= -0.20:
-            verdict, color = "🔴 大戶減碼倒貨 — 主力有跑掉跡象", "#DC2626"
+        # 四維度主力 vs 散戶籌碼綜合判定
+        if f_5 > 0 and t_5 > 0 and m_5 < 0:
+            verdict, color = "🔥 土洋齊買＋散戶下車（籌碼極佳）", "#15803D"
+        elif inst_5 > 0 and m_5 < 0:
+            verdict, color = "🟢 主力吃貨／散戶退場（籌碼集中）", "#16A34A"
+        elif inst_5 > 0 and s_5 > 0:
+            verdict, color = "🚀 法人鎖碼＋融券增加（具軋空力道）", "#2563EB"
+        elif t_5 > 100 and inst_5 >= 0:
+            verdict, color = "🟡 投信作帳認養（內資波段主導）", "#0D9488"
+        elif inst_5 < 0 and inst_20 < 0 and m_5 > 0:
+            verdict, color = "⚠️ 主力倒貨／散戶接刀（籌碼發散）", "#DC2626"
+        elif inst_5 < 0 and inst_20 < 0:
+            verdict, color = "🔴 三大法人持續調節賣超", "#DC2626"
         else:
-            verdict, color = "🟡 法人輪動／集中度維穩 — 中性偏穩", "#D97706"
+            verdict, color = "🟡 法人與融資多空換手整理", "#D97706"
 
-        bullets = [
-            f"<b>千張大戶持股</b> 目前佔比 <b>{big_pct:.2f}%</b>（近週變動 <b>{big_diff:+.2f}pp</b>），{'大戶持續吃貨集中' if big_diff > 0 else ('大戶逢高調節倒貨' if big_diff < 0 else '持股水位持平')}。",
-            f"<b>中實戶與散戶</b> 400~1000張中實戶人數 <b>{mid_people_diff:+d} 戶</b>、散戶持股佔比 <b>{retail_diff:+.2f}pp</b>（{'散戶接刀、籌碼轉散' if retail_diff > 0.2 and big_diff < 0 else '籌碼流向穩定'}）。",
-            f"<b>三大法人近 5 日</b> 合計 <b>{inst_5:+,} 張</b>（外資 {f_5:+,} 張、投信 {t_5:+,} 張）；<b>近 20 日</b>累計 <b>{inst_20:+,} 張</b>。",
-        ]
-        return {"score": score, "verdict": verdict, "color": color, "bullets": bullets, "hold_date": hold_date,
-                "big_pct": big_pct, "big_diff": big_diff, "inst_5": inst_5}
+        return {
+            "inst_5": inst_5, "inst_20": inst_20, "f_5": f_5, "t_5": t_5,
+            "m_5": m_5, "s_5": s_5,
+            "big_pct": None, "big_diff": None, "retail_diff": None, "hold_date": "",
+            "verdict": verdict, "color": color,
+        }
     except Exception:
         return None
 
