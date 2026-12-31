@@ -654,13 +654,16 @@ def scan_stock(df, info, is_bear, min_vol=None, min_price=None):
         n240 = m240 is not None and not pd.isna(m240) and near(m240, 0.04)
         nf7 = near(f7, 0.035)
         right_turn = (cc >= m5 * 0.99 or cc > co) and rsi >= prsi * 0.98
-        # 低成本波浪/缺口轉折：站上5日線收紅 + RSI<=48低檔 + (出量1.2x 或 法人買超)
-        has_wave_or_gap = any(k in pstr for k in ("🌊C浪止跌", "島狀反轉", "🔨破底翻", "🔥多頭吞噬"))
+        # 低成本波浪/缺口轉折：站上5日線收紅 + ATR動態RSI門檻 + (出量1.2x 或 法人買超)
+        _tr_s = pd.concat([df["High"] - df["Low"], (df["High"] - cs.shift()).abs(), (df["Low"] - cs.shift()).abs()], axis=1).max(axis=1)
+        _atr_s = float(_tr_s.rolling(14).mean().iloc[-1]) / max(cc, 1e-6) if len(df) >= 15 else 0.025
+        _dyn_rsi_cap = min(max(45.0 + _atr_s * 450.0, 48.0), 72.0) - (4.0 if cc < m60 else 0.0)
+        has_wave_or_gap = any(k in pstr for k in ("🌊C浪止跌", "島狀反轉", "🔨破底翻", "🔥多頭吞噬", "🧲底部止跌"))
         inst_ok = (inst_5d(info["id"]) > 0) if FINMIND_TOKEN else True
-        cond_c_wave = has_wave_or_gap and cc >= m5 * 0.995 and cc > co and rsi <= 48 and (vr >= 1.20 or inst_ok)
+        cond_c_wave = has_wave_or_gap and (cc >= m5 * 0.995 or "🧲底部止跌" in pstr) and cc > co and rsi <= _dyn_rsi_cap and (vr >= 1.20 or inst_ok or "🧲底部止跌" in pstr)
         rsi_lim = (R["c_rsi_bear"] + 6) if is_bear else (R["c_rsi"] + 5)
         if ((n120 or n240 or nf7) and (rsi <= rsi_lim or b20 <= -(R["c_bias"] * 0.85)) and right_turn) or cond_c_wave:
-            stag = next((k for k in ("🌊C浪止跌", "島狀反轉", "🔨破底翻", "🔥多頭吞噬") if k in pstr),
+            stag = next((k for k in ("🌊C浪止跌", "島狀反轉", "🔨破底翻", "🔥多頭吞噬", "🧲底部止跌") if k in pstr),
                         "🧲年線" if n240 else ("🧲半年線" if n120 else "🧲Fib786"))
             c_ = {**base, "buy": f"{ft(cc * 0.985)}~{ft(cc)}", "sell": f"{tgt_txt}｜{lock}",
                   "stop": f"收盤破 {ft(cc * STOP_M)} ({STOP_TXT})", "note": f"{stag}/RSI{rsi:.0f}", "sk": pbonus * 2 + (45 - rsi)}
