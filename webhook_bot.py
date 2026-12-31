@@ -1784,16 +1784,54 @@ def serve_stock_chart(sid):
                     ax.scatter(idx, h[idx] * 1.015, marker="v", color="#10B981", s=75, zorder=5)
                     sell_pts.append((idx, h[idx], s_tags[0]))
 
+            def _place_smart_label(target_x, target_y, text, is_buy, used_boxes):
+                y_span = max(y_max_v - y_min_v, 1e-6)
+                x_cands = [target_x - 7, target_x - 4, target_x - 10, target_x + 2, target_x - 13]
+                y_offsets = [-0.22, -0.30, 0.25, 0.34, -0.15, 0.18] if is_buy else [0.24, 0.33, -0.22, -0.30, 0.16, -0.16]
+                best_pos = (target_x, target_y * (0.93 if is_buy else 1.07))
+                best_score = -1e9
+                for cx in x_cands:
+                    if cx < 3 or cx > len(sub) - 4:
+                        continue
+                    for dy in y_offsets:
+                        cy = target_y + dy * y_span
+                        if cy < y_min_v - y_span * 0.10 or cy > y_max_v + y_span * 0.10:
+                            continue
+                        win_idx = range(max(0, int(cx) - 5), min(len(sub), int(cx) + 6))
+                        min_d = 1e9
+                        for k in win_idx:
+                            for ref_y in (h[k], l[k], ma20[k], ma60[k]):
+                                if not np.isnan(ref_y):
+                                    dist = abs(cy - ref_y) / y_span
+                                    if dist < min_d:
+                                        min_d = dist
+                        for ux, uy in used_boxes:
+                            if abs(cx - ux) < 11 and abs(cy - uy) < y_span * 0.12:
+                                min_d -= 0.5
+                        if min_d > best_score:
+                            best_score = min_d
+                            best_pos = (cx, cy)
+                used_boxes.append(best_pos)
+                fg = "#FCA5A5" if is_buy else "#6EE7B7"
+                bg = "#450A0A" if is_buy else "#064E3B"
+                bd = "#EF4444" if is_buy else "#10B981"
+                ax.annotate(
+                    text,
+                    xy=(target_x, target_y * (0.985 if is_buy else 1.015)),
+                    xytext=best_pos,
+                    color=fg, fontsize=8.6, ha="center", va="center", fontweight="bold",
+                    bbox=dict(boxstyle="round,pad=0.20", facecolor=bg, edgecolor=bd, alpha=0.92),
+                    arrowprops=dict(arrowstyle="-|>", color=bd, lw=1.1, ls="--", shrinkA=2, shrinkB=2),
+                    zorder=7
+                )
+
+            used_boxes = []
             if buy_pts:
                 bi, bl, btag = buy_pts[-1]
-                lbl_b = f"▲ {btag if has_zh else 'BUY'} {ft(bl)}"
-                ax.text(bi, bl * 0.970, lbl_b, color="#FCA5A5", fontsize=9.2, ha="center", va="top", fontweight="bold",
-                        bbox=dict(boxstyle="round,pad=0.20", facecolor="#450A0A", edgecolor="#EF4444", alpha=0.90), zorder=6)
+                _place_smart_label(bi, bl, f"▲ {btag if has_zh else 'BUY'} {ft(bl)}", True, used_boxes)
             if sell_pts:
                 si, sh, stag = sell_pts[-1]
-                lbl_s = f"▼ {stag if has_zh else 'SELL'} {ft(sh)}"
-                ax.text(si, sh * 1.030, lbl_s, color="#6EE7B7", fontsize=9.2, ha="center", va="bottom", fontweight="bold",
-                        bbox=dict(boxstyle="round,pad=0.20", facecolor="#064E3B", edgecolor="#10B981", alpha=0.90), zorder=6)
+                _place_smart_label(si, sh, f"▼ {stag if has_zh else 'SELL'} {ft(sh)}", False, used_boxes)
 
         # 座標軸與樣式設定
         raw_dates = df.index[-len(sub):]
