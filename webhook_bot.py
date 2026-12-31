@@ -146,30 +146,58 @@ STOCK_NAME_CACHE, CACHE_EXPIRE_TS = {}, 0
 
 def get_stock_name(stock_id):
     global STOCK_NAME_CACHE, CACHE_EXPIRE_TS
+    stock_id = str(stock_id).strip().upper()
     now_ts = time.time()
     if not STOCK_NAME_CACHE or now_ts > CACHE_EXPIRE_TS:
         temp = {}
-        for url, kc, kn in ((TWSE_STOCK_URL, "Code", "Name"), (TPEX_STOCK_URL, "公司代號", "公司名稱")):
-            try:
-                for r in requests.get(url, timeout=10).json():
-                    sid, sname = str(r.get(kc, "")).strip(), str(r.get(kn, "")).strip()
-                    if sid and sname:
-                        temp[sid] = sname
-            except Exception:
-                pass
-        if temp:
-            STOCK_NAME_CACHE, CACHE_EXPIRE_TS = temp, now_ts + 43200
-    if stock_id not in STOCK_NAME_CACHE:
+        # 1. 先載入 twstock 內建上市櫃股票/ETF 名單（本地毫秒級讀取，絕對不會連線逾時）
         try:
-            s = requests.Session()
-            s.get(MIS_BASE + "fibest.jsp", headers={"User-Agent": "Mozilla/5.0"}, timeout=3)
-            r = s.get(MIS_BASE + f"api/getStockInfo.jsp?ex_ch=tse_{stock_id}.tw|otc_{stock_id}.tw&json=1&delay=0", headers={"User-Agent": "Mozilla/5.0"}, timeout=3).json()
-            for info in r.get("msgArray", []):
-                if str(info.get("c", "")).strip() == stock_id and info.get("n"):
-                    STOCK_NAME_CACHE[stock_id] = str(info["n"]).strip()
-                    break
+            import twstock
+            for sid, info in twstock.codes.items():
+                if sid and info.name:
+                    temp[str(sid).strip()] = str(info.name).strip()
         except Exception:
             pass
+
+        # 2. 再用證交所／櫃買中心 OpenAPI 覆蓋更新（補齊最新上市櫃標的與最新簡稱）
+        apis = [
+            (TWSE_STOCK_URL, ("Code", "公司代號"), ("Name", "公司簡稱", "證券名稱")),
+            (TPEX_STOCK_URL, ("SecuritiesCompanyCode", "公司代號", "Code"), ("CompanyName", "公司名稱", "公司簡稱", "Name")),
+            ("https://www.tpex." + "org.tw/openapi/v1/mopsfin_t187ap03_O", ("公司代號",), ("公司簡稱", "公司名稱")),
+        ]
+        for url, k_codes, k_names in apis:
+            try:
+                data = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=8).json()
+                if isinstance(data, list):
+                    for r in data:
+                        sid = next((str(r[k]).strip() for k in k_codes if r.get(k)), "")
+                        sname = next((str(r[k]).strip() for k in k_names if r.get(k)), "")
+                        if sid and sname and sid != sname:
+                            temp[sid] = sname
+            except Exception:
+                pass
+
+        if temp:
+            STOCK_NAME_CACHE, CACHE_EXPIRE_TS = temp, now_ts + 43200
+
+    # 3. 若快取仍沒有（例如剛掛牌新股），向證交所 MIS 即時查詢
+    if stock_id not in STOCK_NAME_CACHE or STOCK_NAME_CACHE[stock_id] == stock_id:
+        try:
+            s = requests.Session()
+            s.get(MIS_BASE + "fibest.jsp", headers={"User-Agent": "Mozilla/5.0"}, timeout=4)
+            r = s.get(
+                MIS_BASE + f"api/getStockInfo.jsp?ex_ch=tse_{stock_id}.tw|otc_{stock_id}.tw&json=1&delay=0",
+                headers={"User-Agent": "Mozilla/5.0"}, timeout=5
+            ).json()
+            for info in r.get("msgArray", []):
+                if str(info.get("c", "")).strip() == stock_id and info.get("n"):
+                    name_val = str(info["n"]).strip()
+                    if name_val and name_val != stock_id:
+                        STOCK_NAME_CACHE[stock_id] = name_val
+                        break
+        except Exception:
+            pass
+
     return STOCK_NAME_CACHE.get(stock_id, stock_id)
 def get_big_holder_diff(sid):
     """查詢 FinMind 免費開放的近20日法人累計與近5日融資增減，判斷主力有沒有跑掉"""
