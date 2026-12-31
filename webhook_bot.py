@@ -1764,7 +1764,7 @@ def serve_stock_chart(sid):
             if len(px) >= 2:
                 ax.plot(px, py, color="#FBBF24", linestyle=":", linewidth=2.0, alpha=0.95)
 
-        # 買賣訊號箭頭與最新標籤（左側止跌低接＋順勢突破，嚴格一買配一賣）
+        # 買賣訊號箭頭與最新標籤（左側止跌低接＋順勢突破，抱住洗盤賣在波段高點）
         if "detect_chart_patterns" in globals():
             buy_pts, sell_pts = [], []
             holding, entry_p, peak_p = False, 0.0, 0.0
@@ -1804,22 +1804,20 @@ def serve_stock_chart(sid):
                     right_bo = (ci > m20 and ci > m60) and ci > oi and (ci - cp) / max(cp, 1e-6) >= 0.018 and vr >= 1.2
                     if not s_tags and (left_turn or right_bo):
                         ax.scatter(idx, li * 0.985, marker="^", color="#EF4444", s=75, zorder=5)
-                        buy_pts.append((idx, li, "買進"))
+                        buy_pts.append((idx, li, ci))
                         holding, entry_p, peak_p = True, ci, hi_i
                 else:
                     peak_p = max(peak_p, hi_i)
                     atr_v = float(df["High"].iloc[max(0, i - 13):i + 1].sub(df["Low"].iloc[max(0, i - 13):i + 1]).mean())
-                    dyn_trig = min(max((atr_v / max(entry_p, 1e-6)) * 2.5, 0.055), 0.12)
+                    dyn_trig = min(max((atr_v / max(entry_p, 1e-6)) * 2.8, 0.065), 0.14)
                     armed = peak_p >= entry_p * (1 + dyn_trig)
-                    trail_stop = max(entry_p * 1.015, m5 * 0.992, peak_p - atr_v * 2.2)
-                    hit_trail = armed and ci < m5 and ci <= trail_stop
-                    hit_top = armed and s_tags and ci < oi
+                    hit_trail = armed and (ci < m20 * 0.995 or ci <= peak_p - atr_v * 3.2) and ci < cp
+                    hit_top = armed and any(k in t for t in s_tags for k in ("夜星", "吞噬", "避雷針", "M頭", "破月線")) and ci < oi
                     hit_stop = ci <= entry_p * 0.935 or li <= entry_p * 0.895
                     if hit_trail or hit_top or hit_stop:
                         ax.scatter(idx, hi_i * 1.015, marker="v", color="#10B981", s=75, zorder=5)
-                        sell_pts.append((idx, hi_i, "賣出"))
+                        sell_pts.append((idx, hi_i, ci))
                         holding = False
-
 
             def _place_smart_label(target_x, target_y, text, is_buy, used_boxes):
                 y_span = max(y_max_v - y_min_v, 1e-6)
@@ -1856,19 +1854,21 @@ def serve_stock_chart(sid):
                     text,
                     xy=(target_x, target_y * (0.985 if is_buy else 1.015)),
                     xytext=best_pos,
-                    color=fg, fontsize=8.6, ha="center", va="center", fontweight="bold",
+                    color=fg, fontsize=8.4, ha="center", va="center", fontweight="bold",
                     bbox=dict(boxstyle="round,pad=0.20", facecolor=bg, edgecolor=bd, alpha=0.92),
                     arrowprops=dict(arrowstyle="-|>", color=bd, lw=1.1, ls="--", shrinkA=2, shrinkB=2),
                     zorder=7
                 )
 
             used_boxes = []
-            if buy_pts:
-                bi, bl, btag = buy_pts[-1]
-                _place_smart_label(bi, bl, f"▲ {btag if has_zh else 'BUY'} {ft(bl)}", True, used_boxes)
-            if sell_pts:
-                si, sh, stag = sell_pts[-1]
-                _place_smart_label(si, sh, f"▼ {stag if has_zh else 'SELL'} {ft(sh)}", False, used_boxes)
+            for bi, bl, bc in buy_pts[-2:]:
+                _place_smart_label(bi, bl, f"▲ {'買進' if has_zh else 'BUY'} {ft(bc)}", True, used_boxes)
+            for si, sh, sc in sell_pts[-2:]:
+                _place_smart_label(si, sh, f"▼ {'賣出' if has_zh else 'SELL'} {ft(sc)}", False, used_boxes)
+            if holding and buy_pts:
+                ax.text(0.98, 0.04, f"{'抱牢中 成本' if has_zh else 'HOLD'} {ft(buy_pts[-1][2])}",
+                        transform=ax.transAxes, ha="right", va="bottom", fontsize=8.5, fontweight="bold",
+                        color="#FDE047", bbox=dict(boxstyle="round,pad=0.22", facecolor="#78350F", edgecolor="#F59E0B", alpha=0.9))
 
         # 座標軸與樣式設定
         raw_dates = df.index[-len(sub):]
