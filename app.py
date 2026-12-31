@@ -547,7 +547,7 @@ def render_chart(df, title):
             vol_regime = (h60 - l60) / max(l60, 1e-6)
             base_mult = min(max(2.6 - vol_regime * 2.5, 1.85), 2.6)
             dyn_trig = atr_pct * base_mult * trend_mult
-            high_trig = atr_pct * (base_mult * 1.3) * trend_mult
+            high_trig = atr_pct * (base_mult * 1.65)
             armed = peak_p >= entry_p * (1 + dyn_trig)
             high_profit = peak_p >= entry_p * (1 + high_trig)
             hit_lock_high = high_profit and (cur_c < cur_ma5 or cur_c <= peak_p - atr_v * (base_mult * 0.65)) and cur_c < prev_c
