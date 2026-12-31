@@ -1570,14 +1570,24 @@ def cron_trigger_scan(secret_key=None):
     in_session = (tw_now.weekday() < 5) and ((dtime(9, 0) <= t <= dtime(13, 35)) or (dtime(18, 0) <= t <= dtime(18, 5)))
     if not in_session:
         return f"OK (Wakeup only at {tw_now:%H:%M})", 200
+
+    # 開盤首發直通車：09:01 ~ 09:05 之間只要今日尚未執行過開盤掃描，直接放行（無視冷卻時間）
+    open_flag = f"/tmp/open_scan_{tw_now:%Y%m%d}.txt"
+    is_open_burst = (dtime(9, 1) <= t <= dtime(9, 5)) and not os.path.exists(open_flag)
+
     now_ts = time.time()
-    if now_ts - _get_last_scan_ts() < 410:
+    if not is_open_burst and (now_ts - _get_last_scan_ts() < 410):
         return f"OK (Cooldown)", 200
+
     try:
         with open(_LAST_SCAN_FILE, "w") as f:
             f.write(str(now_ts))
+        if is_open_burst:
+            with open(open_flag, "w") as f:
+                f.write("1")
     except Exception:
         pass
+
     def _trigger_both():
         trigger_github_workflow("daily_scan.yml")
         trigger_github_workflow("intraday_alert.yml")
