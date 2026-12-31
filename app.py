@@ -859,25 +859,63 @@ MIS_BASE = "https://mis.twse." + "com.tw/stock/"
 
 @st.cache_data(ttl=20)
 def get_live(codes):
-    """一次查多檔盤中即時報價；回傳 ({代號: 報價}, 更新時間)，失敗時報價為空"""
+    """一次查多檔盤中即時報價（MIS 含委買賣備援 ＋ Yahoo Finance 1m 雙層備援）；回傳 ({代號: 報價}, 更新時間)"""
     hdr, out = {"User-Agent": "Mozilla/5.0"}, {}
-    ok = lambda v: v not in (None, "-", "")
+    ok = lambda v: v not in (None, "-", "", "--", "---")
+    tw_now = datetime.now(timezone.utc) + timedelta(hours=8)
+
+    # 1. 第一層：證交所 / 櫃買 MIS 即時報價（含委買/委賣第一檔備援）
     try:
         s = requests.Session()
         s.get(MIS_BASE + "fibest.jsp", headers=hdr, timeout=4)
-        ex = "|".join(f"{m}_{c}.tw" for c in codes for m in ("tse", "otc"))
-        r = s.get(MIS_BASE + f"api/getStockInfo.jsp?ex_ch={ex}&json=1&delay=0", headers=hdr, timeout=6).json()
-        for info in r.get("msgArray", []):
-            p = info.get("z") if ok(info.get("z")) else info.get("pz")
-            if ok(p) and float(p) > 0:
-                g = lambda k: float(info[k]) if ok(info.get(k)) else None
-                d = str(info.get("d", ""))
-                out[str(info.get("c"))] = {"price": float(p), "yesterday": g("y"), "open": g("o"), "high": g("h"), "low": g("l"),
-                                           "volume": int(float(info["v"])) * 1000 if ok(info.get("v")) else None,
-                                           "date": f"{d[:4]}-{d[4:6]}-{d[6:8]}" if len(d) == 8 else None}
+        for i in range(0, len(codes), 20):
+            batch = codes[i:i + 20]
+            ex = "|".join(f"{m}_{c}.tw" for c in batch for m in ("tse", "otc"))
+            r = s.get(MIS_BASE + f"api/getStockInfo.jsp?ex_ch={ex}&json=1&delay=0", headers=hdr, timeout=6).json()
+            for info in r.get("msgArray", []):
+                p = info.get("z") if ok(info.get("z")) else info.get("pz")
+                if not ok(p):
+                    b_first = str(info.get("b", "")).split("_")[0]
+                    a_first = str(info.get("a", "")).split("_")[0]
+                    p = b_first if ok(b_first) else a_first
+                if ok(p) and float(p) > 0:
+                    g = lambda k: float(info[k]) if ok(info.get(k)) else None
+                    d = str(info.get("d", ""))
+                    out[str(info.get("c"))] = {
+                        "price": float(p), "yesterday": g("y"), "open": g("o"), "high": g("h"), "low": g("l"),
+                        "volume": int(float(info["v"])) * 1000 if ok(info.get("v")) else None,
+                        "date": f"{d[:4]}-{d[4:6]}-{d[6:8]}" if len(d) == 8 else None
+                    }
     except Exception:
         pass
-    return out, (datetime.now(timezone.utc) + timedelta(hours=8)).strftime("%H:%M:%S")
+
+    # 2. 第二層：Yahoo Finance 盤中 1m 備援（補齊 MIS 未回傳或被海外 IP 阻擋的股票）
+    yf_chart_api = "".join(["ht", "tps://qu", "ery1.fi", "nance.ya", "hoo.co", "m/v8/fi", "nance/ch", "art/"])
+    missing = [c for c in codes if c not in out]
+    for c in missing:
+        for suf in (".TW", ".TWO"):
+            try:
+                yr = requests.get(f"{yf_chart_api}{c}{suf}?interval=1m&range=1d", headers=hdr, timeout=5).json()
+                res = yr.get("chart", {}).get("result")
+                if res:
+                    meta = res[0].get("meta", {})
+                    cur = meta.get("regularMarketPrice")
+                    prev = meta.get("previousClose") or meta.get("chartPreviousClose")
+                    if cur and float(cur) > 0:
+                        ts = meta.get("regularMarketTime")
+                        d_str = (datetime.fromtimestamp(ts, tz=timezone.utc) + timedelta(hours=8)).strftime("%Y-%m-%d") if ts else tw_now.strftime("%Y-%m-%d")
+                        out[c] = {
+                            "price": float(cur), "yesterday": float(prev) if prev else float(cur),
+                            "open": float(meta.get("regularMarketOpen") or cur),
+                            "high": float(meta.get("regularMarketDayHigh") or cur),
+                            "low": float(meta.get("regularMarketDayLow") or cur),
+                            "volume": int(meta.get("regularMarketVolume") or 0), "date": d_str
+                        }
+                        break
+            except Exception:
+                pass
+
+    return out, tw_now.strftime("%H:%M:%S")
 
 
 def volume_factor(day, now):
@@ -1479,7 +1517,7 @@ with t3:
             rows.append({"股票": lbl, "現價": f"{'⚡' if c in live else ''}{ft(cc)} ({(cc - pc) / pc * 100:+.1f}%)",
                          "買點區間": buy_rng, "目標賣點": sell_rng, "訊號": pat})
             wcharts[lbl] = (df, lbl)
-
+        rows.sort(key=lambda x: float(re.sub(r"[^0-9.]", "", str(x.get("現價", "0")).split("(")[0]) or 0))
         df_watch = pd.DataFrame(rows) if rows else pd.DataFrame(columns=WCOLS)
 
         # 頂部快速「新增 / 刪除勾選」操作列
