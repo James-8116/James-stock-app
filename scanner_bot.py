@@ -912,7 +912,7 @@ def merge_live(df, q, vol_factor=1.0):
 
 
 def sim_swing_exit(df):
-    """與 K 線圖表 100% 同步：左側低接＋順勢突破一買配一賣，漲逾 2.5x ATR 啟動動態移動停利（跌破 5日線或回吐 2.2x ATR 才賣）"""
+    """與 K 線圖表 100% 同步：左側低接＋順勢突破一買配一賣，抱住洗盤（漲達 2.8x ATR 後，跌破月線或從波段高點回吐 3.2x ATR 才賣）"""
     lb = min(60, len(df))
     if len(df) < 65:
         return []
@@ -969,11 +969,10 @@ def sim_swing_exit(df):
         else:
             peak_p = max(peak_p, cur_h)
             atr_v = float(atr_full.iloc[i]) if not pd.isna(atr_full.iloc[i]) else entry_p * 0.025
-            dyn_trig = min(max((atr_v / max(entry_p, 1e-6)) * 2.5, 0.055), 0.12)
+            dyn_trig = min(max((atr_v / max(entry_p, 1e-6)) * 2.8, 0.065), 0.14)
             armed = peak_p >= entry_p * (1 + dyn_trig)
-            trail_stop = max(entry_p * 1.015, m5 * 0.992, peak_p - atr_v * 2.2)
-            hit_trail = armed and cur_c < m5 and cur_c <= trail_stop
-            hit_top = armed and bool(s) and cur_c < cur_o
+            hit_trail = armed and (cur_c < m20 * 0.995 or cur_c <= peak_p - atr_v * 3.2) and cur_c < prev_c
+            hit_top = armed and any(k in t for t in s for k in ("夜星", "吞噬", "避雷針", "M頭", "破月線")) and cur_c < cur_o
             hit_stop = cur_c <= entry_p * 0.935 or cur_l <= entry_p * 0.895
 
             sell_reasons = []
@@ -982,7 +981,7 @@ def sim_swing_exit(df):
             elif hit_top:
                 sell_reasons.extend(s)
             elif hit_trail:
-                sell_reasons.append(f"動態移動停利(破5日線/回吐2.2xATR)")
+                sell_reasons.append("動態移動停利(破月線/回吐3.2xATR)")
 
             if sell_reasons and (idx - last_sx_idx >= gap_min):
                 last_sx_idx = idx
