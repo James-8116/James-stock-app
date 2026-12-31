@@ -1802,22 +1802,27 @@ def serve_stock_chart(sid):
                     near_sup = (
                         abs(li - f6) / f6 <= 0.028 or abs(ci - f6) / f6 <= 0.028 or
                         abs(li - f7) / f7 <= 0.035 or abs(ci - f7) / f7 <= 0.035 or
+                        abs(li - m60) / m60 <= 0.025 or
                         abs(li - m120) / m120 <= 0.035 or
                         (m240 is not None and abs(li - m240) / m240 <= 0.035) or
                         li <= l60 * 1.015
                     )
                     left_turn = near_sup and ci > oi and ci >= m5 * 0.992 and (ci > cp or (ci - oi) / max(oi, 1e-6) >= 0.01)
-                    right_bo = (ci > m20 > m60) and ci > oi and (ci - cp) / max(cp, 1e-6) >= 0.018 and vr >= 1.2
+                    right_bo = (ci > m20 and ci > m60) and ci > oi and (ci - cp) / max(cp, 1e-6) >= 0.018 and vr >= 1.2
                     if not s_tags and (left_turn or right_bo):
                         ax.scatter(idx, li * 0.985, marker="^", color="#EF4444", s=75, zorder=5)
                         buy_pts.append((idx, li, "買進"))
                         holding, entry_p, peak_p = True, ci, hi_i
                 else:
                     peak_p = max(peak_p, hi_i)
-                    hit_tp = hi_i >= entry_p * 1.12 or (entry_p < m20 and hi_i >= m20 * 0.995 and ci < oi and ci >= entry_p * 1.02)
-                    hit_lock = peak_p >= entry_p * 1.045 and ci <= max(entry_p * 1.015, m5)
+                    atr_v = float(df["High"].iloc[max(0, i - 13):i + 1].sub(df["Low"].iloc[max(0, i - 13):i + 1]).mean())
+                    dyn_trig = min(max((atr_v / max(entry_p, 1e-6)) * 2.5, 0.055), 0.12)
+                    armed = peak_p >= entry_p * (1 + dyn_trig)
+                    trail_stop = max(entry_p * 1.015, m5 * 0.992, peak_p - atr_v * 2.2)
+                    hit_trail = armed and ci < m5 and ci <= trail_stop
+                    hit_top = armed and s_tags and ci < oi
                     hit_stop = ci <= entry_p * 0.935 or li <= entry_p * 0.895
-                    if hit_tp or hit_lock or hit_stop or (s_tags and ci >= entry_p * 1.015):
+                    if hit_trail or hit_top or hit_stop:
                         ax.scatter(idx, hi_i * 1.015, marker="v", color="#10B981", s=75, zorder=5)
                         sell_pts.append((idx, hi_i, "賣出"))
                         holding = False
