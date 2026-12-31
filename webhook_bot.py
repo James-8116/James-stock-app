@@ -1939,6 +1939,13 @@ def serve_stock_chart(sid):
                 si, sh, stag = sell_pts[-1]
                 _place_smart_label(si, sh, f"▼ {stag if has_zh else 'SELL'} {ft(sh)}", False, used_boxes)
 
+        # 座標軸與樣式設定
+        raw_dates = df.index[-len(sub):]
+        tick_pos = np.linspace(0, len(sub) - 1, 5, dtype=int)
+        tick_lbls = [d.strftime("%m/%d") if hasattr(d, "strftime") else str(d)[5:10] for d in raw_dates[tick_pos]]
+        ax_vol.set_xticks(tick_pos)
+        ax_vol.set_xticklabels(tick_lbls)
+
         pad_y = (y_max_v - y_min_v) * 0.16
         ax.set_ylim(y_min_v - pad_y, y_max_v + pad_y)
         ax.set_xlim(-1.5, len(sub) + 8.0)
