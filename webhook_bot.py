@@ -1771,18 +1771,57 @@ def serve_stock_chart(sid):
             if len(px) >= 2:
                 ax.plot(px, py, color="#FBBF24", linestyle=":", linewidth=2.0, alpha=0.95)
 
-        # 買賣訊號箭頭與最新標籤
+        # 買賣訊號箭頭與最新標籤（左側止跌低接＋順勢突破，嚴格一買配一賣）
         if "detect_chart_patterns" in globals():
             buy_pts, sell_pts = [], []
-            for i in range(max(20, len(df) - len(sub)), len(df)):
+            holding, entry_p, peak_p = False, 0.0, 0.0
+            close_s = df["Close"]
+            ma5_s = close_s.rolling(5).mean()
+            ma20_s = close_s.rolling(20).mean()
+            ma60_s = close_s.rolling(60).mean()
+            ma120_s = close_s.rolling(120).mean()
+            ma240_s = close_s.rolling(240).mean()
+            vol_ma5_s = df["Volume"].rolling(5).mean()
+            for i in range(max(25, len(df) - len(sub)), len(df)):
                 idx = i - (len(df) - len(sub))
-                b_tags, s_tags = detect_chart_patterns(df.iloc[:i + 1])
-                if b_tags:
-                    ax.scatter(idx, l[idx] * 0.985, marker="^", color="#EF4444", s=75, zorder=5)
-                    buy_pts.append((idx, l[idx], b_tags[0]))
-                elif s_tags:
-                    ax.scatter(idx, h[idx] * 1.015, marker="v", color="#10B981", s=75, zorder=5)
-                    sell_pts.append((idx, h[idx], s_tags[0]))
+                ci, oi, hi_i, li = float(c[idx]), float(o[idx]), float(h[idx]), float(l[idx])
+                cp = float(close_s.iloc[i - 1])
+                m5 = float(ma5_s.iloc[i])
+                m20 = float(ma20_s.iloc[i])
+                m60 = float(ma60_s.iloc[i])
+                m120 = float(ma120_s.iloc[i]) if not pd.isna(ma120_s.iloc[i]) else m60
+                m240 = float(ma240_s.iloc[i]) if (len(df) >= 240 and not pd.isna(ma240_s.iloc[i])) else None
+                h60 = float(df["High"].iloc[max(0, i - 59):i + 1].max())
+                l60 = float(df["Low"].iloc[max(0, i - 59):i + 1].min())
+                sw = max(h60 - l60, 1e-6)
+                f6, f7 = h60 - sw * 0.618, h60 - sw * 0.786
+                vr = float(df["Volume"].iloc[i]) / max(float(vol_ma5_s.iloc[i]), 1.0)
+                _, s_tags = detect_chart_patterns(df.iloc[:i + 1])
+
+                if not holding:
+                    near_sup = (
+                        abs(li - f6) / f6 <= 0.028 or abs(ci - f6) / f6 <= 0.028 or
+                        abs(li - f7) / f7 <= 0.035 or abs(ci - f7) / f7 <= 0.035 or
+                        abs(li - m120) / m120 <= 0.035 or
+                        (m240 is not None and abs(li - m240) / m240 <= 0.035) or
+                        li <= l60 * 1.015
+                    )
+                    left_turn = near_sup and ci > oi and ci >= m5 * 0.992 and (ci > cp or (ci - oi) / max(oi, 1e-6) >= 0.01)
+                    right_bo = (ci > m20 > m60) and ci > oi and (ci - cp) / max(cp, 1e-6) >= 0.018 and vr >= 1.2
+                    if not s_tags and (left_turn or right_bo):
+                        ax.scatter(idx, li * 0.985, marker="^", color="#EF4444", s=75, zorder=5)
+                        buy_pts.append((idx, li, "買進"))
+                        holding, entry_p, peak_p = True, ci, hi_i
+                else:
+                    peak_p = max(peak_p, hi_i)
+                    hit_tp = hi_i >= entry_p * 1.12 or (entry_p < m20 and hi_i >= m20 * 0.995 and ci < oi and ci >= entry_p * 1.02)
+                    hit_lock = peak_p >= entry_p * 1.045 and ci <= max(entry_p * 1.015, m5)
+                    hit_stop = ci <= entry_p * 0.935 or li <= entry_p * 0.895
+                    if hit_tp or hit_lock or hit_stop or (s_tags and ci >= entry_p * 1.015):
+                        ax.scatter(idx, hi_i * 1.015, marker="v", color="#10B981", s=75, zorder=5)
+                        sell_pts.append((idx, hi_i, "賣出"))
+                        holding = False
+
 
             def _place_smart_label(target_x, target_y, text, is_buy, used_boxes):
                 y_span = max(y_max_v - y_min_v, 1e-6)
