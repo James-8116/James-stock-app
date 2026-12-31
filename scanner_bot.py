@@ -1371,22 +1371,56 @@ def main():
 
     bo, rb, lb = pick_top(groups, is_bear)
     tw_now = datetime.now(TW_TZ)
+    today_str = tw_now.strftime("%Y-%m-%d")
     is_intraday = (tw_now.hour < 13) or (tw_now.hour == 13 and tw_now.minute <= 35)
     session_tag = "⚡盤中快報" if is_intraday else "📊盤後總結"
     new_all_ids = list(dict.fromkeys([x["id"] for x in (bo + rb + lb)]))
 
-    prev_ids = load_daily_picks()
-    has_changed = (new_all_ids != prev_ids)
-
-    if GH_TOKEN and GH_REPO and new_all_ids and (has_changed or not is_intraday):
+    # 讀取雲端 daily_picks.json，取得今日已推播過的精選代號（盤中僅推播「新進榜標的」，徹底避免旺宏等舊名單重複洗版）
+    prev_data = {}
+    sha = None
+    if GH_TOKEN and GH_REPO:
         try:
             url = f"{GH_API_BASE}{GH_REPO}/contents/daily_picks.json"
             hdr = {"Authorization": f"token {GH_TOKEN}", "Accept": "application/vnd.github.v3+json"}
             r_get = requests.get(url, headers=hdr, timeout=6)
-            sha = r_get.json().get("sha") if r_get.status_code == 200 else None
+            if r_get.status_code == 200:
+                raw_json = r_get.json()
+                sha = raw_json.get("sha")
+                prev_data = json.loads(base64.b64decode(raw_json["content"]).decode("utf-8"))
+        except Exception as e:
+            print(f"讀取 daily_picks.json 略過: {e}")
+
+    pushed_today = set(prev_data.get("pushed_ids", [])) if prev_data.get("pushed_date") == today_str else set()
+    fresh_ids = [cid for cid in new_all_ids if cid not in pushed_today] if (is_intraday and not is_manual) else new_all_ids
+
+    # 針對即將推播的標的補上真實盤中即時報價與漲跌幅（修正 (+0.0%) 問題）
+    if is_intraday and fresh_ids:
+        rt_top = get_live_quotes(fresh_ids)
+        for grp in (bo, rb, lb):
+            for x in grp:
+                q = rt_top.get(x["id"])
+                if q and q.get("price") and q.get("yesterday"):
+                    ft = lambda v: fmt_tick(v, x["id"].startswith("00"))
+                    chg = (q["price"] - q["yesterday"]) / q["yesterday"] * 100
+                    x["pstr"] = f"{ft(q['price'])} ({chg:+.1f}%)"
+
+    # 盤中時段過濾掉今日已推播過的重複標的（盤後 18:00 總結與手動觸發則保留完整總榜）
+    if is_intraday and not is_manual:
+        bo = [x for x in bo if x["id"] in fresh_ids]
+        rb = [x for x in rb if x["id"] in fresh_ids]
+        lb = [x for x in lb if x["id"] in fresh_ids]
+
+    all_pushed_now = sorted(pushed_today | set(fresh_ids))
+    if GH_TOKEN and GH_REPO and new_all_ids:
+        try:
+            url = f"{GH_API_BASE}{GH_REPO}/contents/daily_picks.json"
+            hdr = {"Authorization": f"token {GH_TOKEN}", "Accept": "application/vnd.github.v3+json"}
             picks_data = {
                 "updated_at": tw_now.strftime("%Y-%m-%d %H:%M"),
                 "session": session_tag,
+                "pushed_date": today_str,
+                "pushed_ids": all_pushed_now,
                 "A": [x["id"] for x in bo],
                 "B": [x["id"] for x in rb],
                 "C": [x["id"] for x in lb],
@@ -1402,12 +1436,8 @@ def main():
         except Exception as e:
             print(f"同步 daily_picks.json 失敗: {e}")
 
-    if not LINE_TOKEN or not LINE_USER_ID or not new_all_ids:
-        print("無符合條件之標的或未設定 LINE 環境變數")
-        return
-
-    if is_intraday and not is_manual and not has_changed:
-        print("盤中精選名單與上次相同，略過重複推播以節省 LINE 額度")
+    if not LINE_TOKEN or not LINE_USER_ID or not (bo or rb or lb):
+        print("盤中無新進榜精選標的（已略過重複推播以節省 LINE 額度）")
         return
 
     resp = requests.post(LINE_PUSH_URL, headers={"Content-Type": "application/json", "Authorization": f"Bearer {LINE_TOKEN}"},
