@@ -698,7 +698,8 @@ def analyze_single_stock_v6(stock_id, include_backtest=True, include_inst=True, 
     is_rebound_ready = (((ma60 > ma60_20d_ago * 0.995) and (near_fib500 or near_fib618) and rsi <= 52 and rsi >= prev_rsi * 0.98
                         and (curr_c >= ma5 * 0.985 or lower_shadow > abs(body) * 0.5 or curr_c > curr_o)) or cond_b_wave) and not sell_tags
 
-    # 引擎 C：低成本底部轉折＋左側超跌低接（站上5日線＋低檔RSI＋量增或法人買超，免等月線）
+    # 引擎 C：低成本底部轉折＋左側超跌低接（含回測季線 60MA 支撐轉強，與 K 線圖 100% 同步）
+    near_ma60 = near(ma60, 0.025) and curr_c >= ma60 * 0.99
     near_ma120 = near(ma120, 0.04)
     near_ma240 = (ma240 is not None and not pd.isna(ma240)) and near(ma240, 0.04)
     near_fib786 = near(fib786, 0.035)
@@ -706,17 +707,20 @@ def analyze_single_stock_v6(stock_id, include_backtest=True, include_inst=True, 
     has_wave_or_gap = any(k in b for b in buy_tags for k in ("C浪止跌", "島狀反轉", "破底翻", "多頭吞噬", "底部止跌"))
     inst_ok = (inst_5d > 0) if (inst_5d is not None) else True
     _tr = pd.concat([df["High"] - df["Low"], (df["High"] - df["Close"].shift()).abs(), (df["Low"] - df["Close"].shift()).abs()], axis=1).max(axis=1)
-    _atr_pct = float(_tr.rolling(14).mean().iloc[-1]) / max(curr_c, 1e-6) if len(df) >= 15 else 0.025
+    _atr_val = float(_tr.rolling(14).mean().iloc[-1]) if len(df) >= 15 else curr_c * 0.025
+    _atr_val = curr_c * 0.025 if pd.isna(_atr_val) else _atr_val
+    _atr_pct = _atr_val / max(curr_c, 1e-6)
     _dyn_rsi_cap = min(max(45.0 + _atr_pct * 450.0, 48.0), 72.0) - (4.0 if curr_c < ma60 else 0.0)
     cond_c_wave = has_wave_or_gap and (curr_c >= ma5 * 0.995 or "底部止跌" in buy_tags) and curr_c > curr_o and rsi <= _dyn_rsi_cap and (vol_ratio >= 1.20 or inst_ok or "底部止跌" in buy_tags)
+    cond_ma60_turn = near_ma60 and curr_c > curr_o and curr_c >= ma5 * 0.992 and (curr_c > c_prev or (curr_c - curr_o) / max(curr_o, 1e-6) >= 0.01)
     is_left_buy_ready = (((near_ma120 or near_ma240 or near_fib786) and (rsi <= R["c_rsi"] + 5 or ma20_bias <= -(R["c_bias"] * 85))
-                         and is_right_turn) or cond_c_wave) and not sell_tags
+                         and is_right_turn) or cond_c_wave or cond_ma60_turn) and not sell_tags
     close_stop = curr_c * STOP_M
-    _dyn_trig = min(max(_atr_pct * 2.8, R["be_trigger"]), 0.15)
+    _dyn_trig = min(max(_atr_pct * 2.5, 0.055), 0.12)
     _dyn_lock = max(_dyn_trig * 0.4, R["be_lock"])
     be_trigger = curr_c * (1 + _dyn_trig)
+    trail_stop_px = max(curr_c * 1.015, ma5 * 0.992, curr_h - _atr_val * 2.2)
     trail_5ma = max(ma5, curr_c * (1 + _dyn_lock))
-
 
     bt_label = ""
     if include_backtest:
@@ -738,7 +742,7 @@ def analyze_single_stock_v6(stock_id, include_backtest=True, include_inst=True, 
 
     pat_suffix = f"（型態：{'、'.join(buy_tags)}）" if buy_tags else ""
 
-    # 計算現價上方最近的結構壓力（月線 / 季線 / 半年線 / 年線 / 20日高 / 60日高）作為賣出價參考
+    # 計算現價上方最近的結構壓力，並結合 ATR 動態移動停利作為賣出價參考（與 K 線圖一致）
     cands_res = [
         (v, nm) for v, nm in ((ma20, "月線"), (ma60, "季線"), (ma120, "半年線"), (ma240, "年線"), (prev_20d_high, "20日高"), (h60, "60日高"))
         if v is not None and not pd.isna(v) and v > curr_c * 1.005
@@ -747,22 +751,11 @@ def analyze_single_stock_v6(stock_id, include_backtest=True, include_inst=True, 
         res_v, res_nm = min(cands_res, key=lambda x: x[0])
         next_res_txt = f"{res_nm} {ft(res_v)} 元"
     else:
-        next_res_txt = f"前高 {ft(max(prev_20d_high, curr_c * 1.065))} 元"
+        next_res_txt = f"前高 {ft(max(prev_20d_high, be_trigger))} 元"
 
-    has_trend_buy = any(any(kw in b for kw in ("突破", "主升", "翻綠", "穿三線", "旗型", "三角", "島狀", "吞噬", "止跌", "破底翻")) for b in buy_tags)
-    if curr_c >= ma20 and has_trend_buy:
-        take_profit = f"過壓看 {next_res_txt}；或漲逾 {ft(be_trigger)} (+{_dyn_trig*100:.1f}%) 守 5日線 ({ft(trail_5ma)})"
-    elif has_trend_buy:
-        take_profit = f"短壓 {next_res_txt} 分批落袋；或漲逾 {ft(be_trigger)} (+{_dyn_trig*100:.1f}%) 守 5日線 ({ft(trail_5ma)})"
-    else:
-        _sw60 = max(float(df["High"].iloc[-60:].max()) - float(df["Low"].iloc[-60:].min()), 1e-6)
-        _l60 = float(df["Low"].iloc[-60:].min())
-        _cands = [(ma20, "月線"), (ma60, "季線"), (_l60 + _sw60 * 0.382, "Fib0.382"), (_l60 + _sw60 * 0.5, "Fib0.5"), (_l60 + _sw60 * 0.618, "Fib0.618")]
-        _valid = sorted([(p, nm) for p, nm in _cands if p >= curr_c * 1.04], key=lambda x: x[0])
-        _rebound_tgt = f"{_valid[0][1]} {ft(_valid[0][0])} 元" if _valid else f"{ft(be_trigger)} 元"
-        take_profit = f"反彈看 {_rebound_tgt} 落袋；或漲逾 {ft(be_trigger)} (+{_dyn_trig*100:.1f}%) 守 5日線 ({ft(trail_5ma)})"
-
+    take_profit = f"動態啟動 {ft(be_trigger)} 元 (+{_dyn_trig*100:.1f}%)，沿 5日線 ({ft(trail_stop_px)}) 抱波段；短壓 {next_res_txt}"
     close_stop_txt = f"收盤價跌破 {ft(close_stop)} 元 (-{STOP_PCT}%) 停損"
+
 
     if sell_tags:
         mode, short_tag = "WAIT", "⚠️做頭警示"
